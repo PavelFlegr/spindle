@@ -13,9 +13,12 @@ import (
 
 // AnthropicClient streams responses from the Anthropic Messages API.
 type AnthropicClient struct {
-	BaseURL string
-	APIKey  string
-	HTTP    *http.Client
+	BaseURL     string
+	APIKey      string
+	UseBearer   bool
+	Headers     map[string]string
+	TokenSource func(ctx context.Context) (string, error)
+	HTTP        *http.Client
 }
 
 func NewAnthropicClient(baseURL, apiKey string) *AnthropicClient {
@@ -69,8 +72,16 @@ type anthropicTool struct {
 }
 
 func (c *AnthropicClient) Stream(ctx context.Context, req Request, onEvent func(StreamEvent)) (Response, error) {
-	if c.APIKey == "" {
-		return Response{}, fmt.Errorf("anthropic: missing API key (set ANTHROPIC_API_KEY or config.json)")
+	tok := c.APIKey
+	if c.TokenSource != nil {
+		if t, err := c.TokenSource(ctx); err != nil {
+			return Response{}, fmt.Errorf("anthropic auth: %w", err)
+		} else if t != "" {
+			tok = t
+		}
+	}
+	if tok == "" {
+		return Response{}, fmt.Errorf("anthropic: missing API key or OAuth token")
 	}
 	maxTokens := req.MaxTokens
 	if maxTokens <= 0 {
@@ -105,7 +116,14 @@ func (c *AnthropicClient) Stream(ctx context.Context, req Request, onEvent func(
 		return Response{}, err
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("x-api-key", c.APIKey)
+	for k, v := range c.Headers {
+		httpReq.Header.Set(k, v)
+	}
+	if c.UseBearer {
+		httpReq.Header.Set("Authorization", "Bearer "+tok)
+	} else {
+		httpReq.Header.Set("x-api-key", tok)
+	}
 	httpReq.Header.Set("anthropic-version", "2023-06-01")
 
 	httpResp, err := c.HTTP.Do(httpReq)

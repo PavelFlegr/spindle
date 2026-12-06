@@ -7,13 +7,17 @@ import (
 	"fmt"
 	"io/fs"
 	"net/http"
-	"os"
+	"os/exec"
+	"runtime"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/PavelFlegr/spindle/internal/agent"
 	"github.com/PavelFlegr/spindle/internal/config"
+	"github.com/PavelFlegr/spindle/internal/llm"
 	"github.com/PavelFlegr/spindle/internal/memory"
+	"github.com/PavelFlegr/spindle/internal/oauth"
 	"github.com/PavelFlegr/spindle/internal/session"
 )
 
@@ -73,6 +77,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/events", s.handleEvents)
 	mux.HandleFunc("GET /api/config", s.handleGetConfig)
 	mux.HandleFunc("PUT /api/config", s.handleUpdateConfig)
+	mux.HandleFunc("POST /api/providers", s.handleUpsertProvider)
+	mux.HandleFunc("DELETE /api/providers/{id}", s.handleDeleteProvider)
+	mux.HandleFunc("POST /api/providers/{id}/detect", s.handleDetectModels)
+	mux.HandleFunc("POST /api/providers/{id}/oauth/start", s.handleStartOAuth)
 	mux.HandleFunc("POST /api/chat", s.handleChat)
 	mux.HandleFunc("POST /api/cancel", s.handleCancel)
 	mux.HandleFunc("POST /api/sessions", s.handleNewSession)
@@ -273,27 +281,50 @@ func (s *Server) handleModel(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-type catalogModel struct {
-	Provider string `json:"provider"`
-	ID       string `json:"id"`
-	Label    string `json:"label"`
+type providerView struct {
+	ID                string            `json:"id"`
+	Name              string            `json:"name"`
+	Protocol          string            `json:"protocol"`
+	BaseURL           string            `json:"base_url"`
+	AuthType          string            `json:"auth_type"`
+	APIKeyEnv         string            `json:"api_key_env,omitempty"`
+	HasAuth           bool              `json:"has_auth"`
+	Headers           map[string]string `json:"headers,omitempty"`
+	Models            []string          `json:"models"`
+	AutoDetect        bool              `json:"auto_detect"`
+	OAuthAuthorizeURL string            `json:"oauth_authorize_url,omitempty"`
+	OAuthTokenURL     string            `json:"oauth_token_url,omitempty"`
+	OAuthClientID     string            `json:"oauth_client_id,omitempty"`
+	OAuthScopes       string            `json:"oauth_scopes,omitempty"`
+	OAuthExpiresAt    int64             `json:"oauth_expires_at,omitempty"`
 }
 
-func defaultModelCatalog() []catalogModel {
-	return []catalogModel{
-		{Provider: "anthropic", ID: "claude-sonnet-4-20250514", Label: "Claude Sonnet 4"},
-		{Provider: "anthropic", ID: "claude-opus-4-20250514", Label: "Claude Opus 4"},
-		{Provider: "anthropic", ID: "claude-3-7-sonnet-latest", Label: "Claude 3.7 Sonnet"},
-		{Provider: "anthropic", ID: "claude-3-5-haiku-latest", Label: "Claude 3.5 Haiku"},
-		{Provider: "openai", ID: "gpt-4.1", Label: "GPT-4.1"},
-		{Provider: "openai", ID: "gpt-4.1-mini", Label: "GPT-4.1 Mini"},
-		{Provider: "openai", ID: "o3", Label: "o3"},
-		{Provider: "openai", ID: "o4-mini", Label: "o4-mini"},
-		{Provider: "openrouter", ID: "anthropic/claude-sonnet-4", Label: "OR · Claude Sonnet 4"},
-		{Provider: "openrouter", ID: "openai/gpt-4.1", Label: "OR · GPT-4.1"},
-		{Provider: "openrouter", ID: "google/gemini-2.5-pro", Label: "OR · Gemini 2.5 Pro"},
-		{Provider: "openrouter", ID: "deepseek/deepseek-r1", Label: "OR · DeepSeek R1"},
+func toProviderViews(providers []config.ProviderConfig) []providerView {
+	out := make([]providerView, 0, len(providers))
+	for _, p := range providers {
+		models := p.Models
+		if models == nil {
+			models = []string{}
+		}
+		out = append(out, providerView{
+			ID:                p.ID,
+			Name:              p.Name,
+			Protocol:          p.Protocol,
+			BaseURL:           p.BaseURL,
+			AuthType:          p.AuthType,
+			APIKeyEnv:         p.APIKeyEnv,
+			HasAuth:           p.HasAuth(),
+			Headers:           p.Headers,
+			Models:            models,
+			AutoDetect:        p.AutoDetect,
+			OAuthAuthorizeURL: p.OAuthAuthorizeURL,
+			OAuthTokenURL:     p.OAuthTokenURL,
+			OAuthClientID:     p.OAuthClientID,
+			OAuthScopes:       p.OAuthScopes,
+			OAuthExpiresAt:    p.OAuthExpiresAt,
+		})
 	}
+	return out
 }
 
 func (s *Server) handleGetConfig(w http.ResponseWriter, r *http.Request) {
@@ -302,17 +333,12 @@ func (s *Server) handleGetConfig(w http.ResponseWriter, r *http.Request) {
 		"provider":             cfg.Provider,
 		"model":                cfg.Model,
 		"work_dir":             cfg.WorkDir,
-		"anthropic_base_url":   cfg.AnthropicBaseURL,
-		"openai_base_url":      cfg.OpenAIBaseURL,
-		"has_anthropic_key":    cfg.AnthropicAPIKey != "" || os.Getenv("ANTHROPIC_API_KEY") != "",
-		"has_openai_key":       cfg.OpenAIAPIKey != "" || os.Getenv("OPENAI_API_KEY") != "",
-		"has_openrouter_key":   cfg.OpenRouterAPIKey != "" || os.Getenv("OPENROUTER_API_KEY") != "",
 		"max_tokens":           cfg.MaxTokens,
 		"context_limit":        cfg.ContextLimit,
 		"keep_recent_messages": cfg.KeepRecentMessages,
 		"max_steps_per_turn":   cfg.MaxStepsPerTurn,
 		"mcp_servers":          cfg.MCPServers,
-		"catalog":              defaultModelCatalog(),
+		"providers":            toProviderViews(cfg.Providers),
 	})
 }
 
@@ -321,11 +347,6 @@ func (s *Server) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
 		Provider           *string                           `json:"provider"`
 		Model              *string                           `json:"model"`
 		WorkDir            *string                           `json:"work_dir"`
-		AnthropicAPIKey    *string                           `json:"anthropic_api_key"`
-		AnthropicBaseURL   *string                           `json:"anthropic_base_url"`
-		OpenAIAPIKey       *string                           `json:"openai_api_key"`
-		OpenAIBaseURL      *string                           `json:"openai_base_url"`
-		OpenRouterAPIKey   *string                           `json:"openrouter_api_key"`
 		MaxTokens          *int                              `json:"max_tokens"`
 		ContextLimit       *int                              `json:"context_limit"`
 		KeepRecentMessages *int                              `json:"keep_recent_messages"`
@@ -338,7 +359,6 @@ func (s *Server) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
 	}
 
 	next := s.agent.Config()
-	// Clear ephemeral resolved fields so new per-provider keys/URLs take effect cleanly.
 	next.APIKey = ""
 	next.BaseURL = ""
 
@@ -350,21 +370,6 @@ func (s *Server) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.WorkDir != nil && strings.TrimSpace(*body.WorkDir) != "" {
 		next.WorkDir = strings.TrimSpace(*body.WorkDir)
-	}
-	if body.AnthropicAPIKey != nil && strings.TrimSpace(*body.AnthropicAPIKey) != "" {
-		next.AnthropicAPIKey = strings.TrimSpace(*body.AnthropicAPIKey)
-	}
-	if body.AnthropicBaseURL != nil {
-		next.AnthropicBaseURL = strings.TrimSpace(*body.AnthropicBaseURL)
-	}
-	if body.OpenAIAPIKey != nil && strings.TrimSpace(*body.OpenAIAPIKey) != "" {
-		next.OpenAIAPIKey = strings.TrimSpace(*body.OpenAIAPIKey)
-	}
-	if body.OpenAIBaseURL != nil {
-		next.OpenAIBaseURL = strings.TrimSpace(*body.OpenAIBaseURL)
-	}
-	if body.OpenRouterAPIKey != nil && strings.TrimSpace(*body.OpenRouterAPIKey) != "" {
-		next.OpenRouterAPIKey = strings.TrimSpace(*body.OpenRouterAPIKey)
 	}
 	if body.MaxTokens != nil && *body.MaxTokens > 0 {
 		next.MaxTokens = *body.MaxTokens
@@ -391,6 +396,167 @@ func (s *Server) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.handleGetConfig(w, r)
+}
+
+func (s *Server) handleUpsertProvider(w http.ResponseWriter, r *http.Request) {
+	var body config.ProviderConfig
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON: " + err.Error()})
+		return
+	}
+	body.ID = strings.ToLower(strings.TrimSpace(body.ID))
+	if body.ID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "provider id is required"})
+		return
+	}
+
+	next := s.agent.Config()
+	// Preserve existing secret tokens if omitted in the edit payload.
+	if existing, ok := next.FindProvider(body.ID); ok {
+		if strings.TrimSpace(body.APIKey) == "" {
+			body.APIKey = existing.APIKey
+		}
+		if strings.TrimSpace(body.OAuthAccessToken) == "" {
+			body.OAuthAccessToken = existing.OAuthAccessToken
+		}
+		if strings.TrimSpace(body.OAuthRefreshToken) == "" {
+			body.OAuthRefreshToken = existing.OAuthRefreshToken
+		}
+		if body.OAuthExpiresAt == 0 {
+			body.OAuthExpiresAt = existing.OAuthExpiresAt
+		}
+		if len(body.Models) == 0 && len(existing.Models) > 0 && !body.AutoDetect {
+			body.Models = existing.Models
+		}
+	}
+
+	// Optional auto-detection right on save.
+	var detectErr string
+	if body.AutoDetect {
+		if detected, err := llm.DiscoverModels(r.Context(), body); err == nil && len(detected) > 0 {
+			body.Models = detected
+		} else if err != nil {
+			detectErr = err.Error()
+		}
+	}
+
+	next.UpsertProvider(body)
+	if err := s.agent.UpdateConfig(next); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	if err := s.agent.Config().Save(); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"providers":    toProviderViews(s.agent.Config().Providers),
+		"detect_error": detectErr,
+	})
+}
+
+func (s *Server) handleDeleteProvider(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	next := s.agent.Config()
+	if !next.RemoveProvider(id) {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "provider not found"})
+		return
+	}
+	if err := s.agent.UpdateConfig(next); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	_ = s.agent.Config().Save()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"providers": toProviderViews(s.agent.Config().Providers),
+	})
+}
+
+func (s *Server) handleDetectModels(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	next := s.agent.Config()
+	p, ok := next.FindProvider(id)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "provider not found"})
+		return
+	}
+	models, err := llm.DiscoverModels(r.Context(), p)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+		return
+	}
+	p.Models = models
+	next.UpsertProvider(p)
+	if err := s.agent.UpdateConfig(next); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	_ = s.agent.Config().Save()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"models":    models,
+		"providers": toProviderViews(s.agent.Config().Providers),
+	})
+}
+
+func (s *Server) handleStartOAuth(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	cfg := s.agent.Config()
+	p, ok := cfg.FindProvider(id)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "provider not found"})
+		return
+	}
+	if p.AuthType != "oauth" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "provider auth_type is not oauth"})
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
+	defer cancel()
+
+	tok, err := oauth.StartPKCEFlow(ctx, p, openBrowserURL)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+
+	next := s.agent.Config()
+	p, _ = next.FindProvider(id)
+	p.OAuthAccessToken = tok.AccessToken
+	if tok.RefreshToken != "" {
+		p.OAuthRefreshToken = tok.RefreshToken
+	}
+	if tok.ExpiresIn > 0 {
+		p.OAuthExpiresAt = time.Now().Unix() + tok.ExpiresIn
+	}
+	if p.AutoDetect {
+		if detected, err := llm.DiscoverModels(ctx, p); err == nil && len(detected) > 0 {
+			p.Models = detected
+		}
+	}
+	next.UpsertProvider(p)
+	if err := s.agent.UpdateConfig(next); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	_ = s.agent.Config().Save()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":        true,
+		"providers": toProviderViews(s.agent.Config().Providers),
+	})
+}
+
+func openBrowserURL(u string) {
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "linux":
+		cmd = exec.Command("xdg-open", u)
+	case "darwin":
+		cmd = exec.Command("open", u)
+	default:
+		return
+	}
+	_ = cmd.Start()
 }
 
 func (s *Server) handleReadSubagent(w http.ResponseWriter, r *http.Request) {

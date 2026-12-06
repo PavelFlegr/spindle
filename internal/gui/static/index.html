@@ -226,7 +226,21 @@
     .settings-section {
       font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em;
       color: var(--text-dim); margin-top: 6px; padding-bottom: 4px; border-bottom: 1px solid var(--border);
+      display: flex; justify-content: space-between; align-items: center;
     }
+    .prov-card {
+      background: var(--bg); border: 1px solid var(--border); border-radius: 8px;
+      padding: 8px 10px; display: flex; flex-direction: column; gap: 6px;
+    }
+    .prov-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .prov-actions { display: flex; flex-wrap: wrap; gap: 5px; }
+    .btn.sm { padding: 3px 8px; font-size: 11.5px; }
+    .prov-form {
+      background: var(--bg-elev); border: 1px solid var(--border-strong); border-radius: 9px;
+      padding: 10px; display: none; flex-direction: column; gap: 8px;
+    }
+    .prov-form.open { display: flex; }
+    .preset-row { display: flex; gap: 5px; flex-wrap: wrap; }
     .send-btn {
       width: 30px; height: 30px; border-radius: 50%; border: none; cursor: pointer;
       background: #f2f4f8; color: #111215; font-weight: 700; font-size: 14px;
@@ -325,7 +339,7 @@
               <div class="model-list" id="modelList"></div>
               <div class="model-popover-footer">
                 <span>Enter any custom ID</span>
-                <button class="icon-btn" style="padding:2px 6px;font-size:11.5px;" onclick="closeModelPopover(); openSettings();">API Keys ⚙</button>
+                <button class="icon-btn" style="padding:2px 6px;font-size:11.5px;" onclick="closeModelPopover(); openSettings();">Providers ⚙</button>
               </div>
             </div>
             <div class="spacer"></div>
@@ -376,69 +390,79 @@
     <button class="icon-btn" onclick="closeDrawers()">✕</button>
   </div>
   <div class="drawer-body">
-    <div class="settings-section">Active Model & Workspace</div>
-    <div class="field-grid">
-      <div class="field">
-        <label>Provider</label>
-        <select id="cfgProvider">
-          <option value="anthropic">Anthropic</option>
-          <option value="openai">OpenAI / Compatible</option>
-          <option value="openrouter">OpenRouter</option>
-        </select>
+    <div class="settings-section">
+      <span>Providers</span>
+      <button class="btn sm" onclick="openProviderForm(null)">+ Add Provider</button>
+    </div>
+
+    <div class="prov-form" id="provForm">
+      <div class="preset-row">
+        <button class="btn sm" type="button" onclick="applyPreset('openai-compat')">OpenAI-Compatible</button>
+        <button class="btn sm" type="button" onclick="applyPreset('openai-oauth')">OpenAI OAuth (PKCE)</button>
+        <button class="btn sm" type="button" onclick="applyPreset('anthropic-compat')">Anthropic-Compatible</button>
+      </div>
+      <div class="field-grid">
+        <div class="field"><label>ID (slug)</label><input id="pfID" placeholder="local-vllm" /></div>
+        <div class="field"><label>Display Name</label><input id="pfName" placeholder="Local vLLM" /></div>
+      </div>
+      <div class="field-grid">
+        <div class="field">
+          <label>Protocol</label>
+          <select id="pfProtocol">
+            <option value="openai">OpenAI-compatible</option>
+            <option value="anthropic">Anthropic</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>Auth</label>
+          <select id="pfAuthType" onchange="toggleOAuthFields()">
+            <option value="api_key">API Key</option>
+            <option value="oauth">OAuth 2.0 (PKCE)</option>
+            <option value="none">None (local)</option>
+          </select>
+        </div>
+      </div>
+      <div class="field"><label>Base URL</label><input id="pfBaseURL" placeholder="http://127.0.0.1:8080/v1" /></div>
+      <div id="pfAPIKeyBlock" class="field-grid">
+        <div class="field"><label>API Key (blank keeps current)</label><input id="pfAPIKey" type="password" placeholder="sk-..." /></div>
+        <div class="field"><label>Env Var (optional)</label><input id="pfAPIKeyEnv" placeholder="OPENAI_API_KEY" /></div>
+      </div>
+      <div id="pfOAuthBlock" style="display:none;flex-direction:column;gap:8px;">
+        <div class="field"><label>OAuth Authorize URL</label><input id="pfAuthURL" placeholder="https://auth.openai.com/oauth/authorize" /></div>
+        <div class="field"><label>OAuth Token URL</label><input id="pfTokenURL" placeholder="https://auth.openai.com/oauth/token" /></div>
+        <div class="field-grid">
+          <div class="field"><label>Client ID</label><input id="pfClientID" placeholder="client_id" /></div>
+          <div class="field"><label>Scopes</label><input id="pfScopes" placeholder="openid profile email offline_access" /></div>
+        </div>
       </div>
       <div class="field">
-        <label>Model ID</label>
-        <input id="cfgModel" placeholder="claude-sonnet-4-20250514" />
+        <label><span>Models (comma-separated, or auto-detect)</span></label>
+        <input id="pfModels" placeholder="Leave blank + check Auto-detect" />
+      </div>
+      <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text-muted);">
+        <input id="pfAutoDetect" type="checkbox" style="width:auto;" /> Auto-detect models via GET /models
+      </label>
+      <div style="display:flex;gap:6px;">
+        <button class="btn sm" type="button" onclick="saveProviderForm()">Save Provider</button>
+        <button class="btn sm" type="button" onclick="closeProviderForm()">Cancel</button>
       </div>
     </div>
+
+    <div id="providerCards" style="display:flex;flex-direction:column;gap:8px;"></div>
+
+    <div class="settings-section"><span>Active Workspace & Compaction</span></div>
     <div class="field">
       <label>Working Directory</label>
       <input id="cfgWorkDir" />
     </div>
-
-    <div class="settings-section">API Keys & Endpoints</div>
-    <div class="field">
-      <label><span>Anthropic API Key</span><span id="cfgAnthBadge" class="key-tag missing">not set</span></label>
-      <input id="cfgAnthKey" type="password" placeholder="sk-ant-... (leave blank to keep current)" />
-    </div>
-    <div class="field">
-      <label>Anthropic Base URL (optional)</label>
-      <input id="cfgAnthURL" placeholder="https://api.anthropic.com" />
-    </div>
-    <div class="field">
-      <label><span>OpenAI API Key</span><span id="cfgOpenAIBadge" class="key-tag missing">not set</span></label>
-      <input id="cfgOpenAIKey" type="password" placeholder="sk-... (leave blank to keep current)" />
-    </div>
-    <div class="field">
-      <label>OpenAI / Local Base URL (optional)</label>
-      <input id="cfgOpenAIURL" placeholder="https://api.openai.com/v1 or http://127.0.0.1:8080/v1" />
-    </div>
-    <div class="field">
-      <label><span>OpenRouter API Key</span><span id="cfgORBadge" class="key-tag missing">not set</span></label>
-      <input id="cfgORKey" type="password" placeholder="sk-or-... (leave blank to keep current)" />
-    </div>
-
-    <div class="settings-section">Context & Compaction</div>
     <div class="field-grid">
-      <div class="field">
-        <label>Context Limit (tokens)</label>
-        <input id="cfgContextLimit" type="number" />
-      </div>
-      <div class="field">
-        <label>Keep Recent Messages</label>
-        <input id="cfgKeepRecent" type="number" />
-      </div>
-      <div class="field">
-        <label>Max Output Tokens</label>
-        <input id="cfgMaxTokens" type="number" />
-      </div>
-      <div class="field">
-        <label>Max Steps / Turn</label>
-        <input id="cfgMaxSteps" type="number" />
-      </div>
+      <div class="field"><label>Context Limit (tokens)</label><input id="cfgContextLimit" type="number" /></div>
+      <div class="field"><label>Keep Recent Messages</label><input id="cfgKeepRecent" type="number" /></div>
+      <div class="field"><label>Max Output Tokens</label><input id="cfgMaxTokens" type="number" /></div>
+      <div class="field"><label>Max Steps / Turn</label><input id="cfgMaxSteps" type="number" /></div>
     </div>
 
-    <div class="settings-section">MCP Servers (JSON)</div>
+    <div class="settings-section"><span>MCP Servers (JSON)</span></div>
     <div class="field">
       <textarea id="cfgMCP" placeholder='{"my-server": {"command": "npx", "args": ["-y", "..."]}}'></textarea>
     </div>
@@ -517,11 +541,9 @@ async function fetchState() {
 }
 
 function modelLabelFor(provider, modelId) {
-  if (cfgState && cfgState.catalog) {
-    const found = cfgState.catalog.find(m => m.provider === provider && m.id === modelId);
-    if (found) return found.label;
-  }
-  return modelId || "Select model";
+  if (!modelId) return "Select model";
+  const prov = cfgState && (cfgState.providers || []).find(p => p.id === provider);
+  return prov ? `${prov.name} · ${modelId}` : modelId;
 }
 
 function renderAll() {
@@ -714,24 +736,36 @@ function closeModelPopover() {
   $("modelPopover").classList.remove("open");
 }
 
+function authBadgeInfo(p) {
+  if (p.auth_type === "none") return { text: "local", ok: true };
+  if (p.auth_type === "oauth") return { text: p.has_auth ? "oauth ok" : "sign in", ok: p.has_auth };
+  return { text: p.has_auth ? "key ok" : "no key", ok: p.has_auth };
+}
+
 function renderModelList(filterText) {
   const q = (filterText || "").trim().toLowerCase();
-  const catalog = (cfgState && cfgState.catalog) || [];
-  const groups = [
-    { key: "anthropic", name: "Anthropic", hasKey: cfgState && cfgState.has_anthropic_key },
-    { key: "openai", name: "OpenAI", hasKey: cfgState && cfgState.has_openai_key },
-    { key: "openrouter", name: "OpenRouter", hasKey: cfgState && cfgState.has_openrouter_key }
-  ];
+  const providers = (cfgState && cfgState.providers) || [];
 
   let html = "";
-  for (const g of groups) {
-    const items = catalog.filter(m => m.provider === g.key && (!q || m.label.toLowerCase().includes(q) || m.id.toLowerCase().includes(q) || g.key.includes(q)));
-    if (items.length === 0) continue;
-    html += `<div class="model-group-hdr"><span>${g.name}</span><span class="key-tag ${g.hasKey ? '' : 'missing'}">${g.hasKey ? 'key ok' : 'no key'}</span></div>`;
-    for (const m of items) {
-      const active = state && state.provider === m.provider && state.model === m.id;
-      html += `<div class="model-opt ${active ? 'active' : ''}" onclick="pickModel('${m.provider}', '${m.id}')">
-        <div><div>${escapeHTML(m.label)}</div><div class="mid">${escapeHTML(m.id)}</div></div>
+  for (const p of providers) {
+    const models = p.models || [];
+    const matched = models.filter(id => !q || id.toLowerCase().includes(q) || p.name.toLowerCase().includes(q) || p.id.toLowerCase().includes(q));
+    if (q && matched.length === 0) continue;
+    const badge = authBadgeInfo(p);
+    html += `<div class="model-group-hdr">
+      <span>${escapeHTML(p.name)}</span>
+      <span style="display:inline-flex;align-items:center;gap:5px;">
+        <span class="key-tag ${badge.ok ? '' : 'missing'}">${badge.text}</span>
+        <button class="icon-btn" style="padding:0 4px;font-size:11px;" title="Detect models from /models" onclick="event.stopPropagation(); detectProviderModels('${p.id}', true)">↻</button>
+      </span>
+    </div>`;
+    if (matched.length === 0) {
+      html += `<div style="padding:4px 8px 6px;font-size:11.5px;color:var(--text-dim);">No models listed — click ↻ to detect</div>`;
+    }
+    for (const id of matched) {
+      const active = state && state.provider === p.id && state.model === id;
+      html += `<div class="model-opt ${active ? 'active' : ''}" onclick="pickModel('${escapeHTML(p.id)}', '${escapeHTML(id)}')">
+        <div class="mid" style="color:${active ? 'var(--text)' : 'var(--text-muted)'}">${escapeHTML(id)}</div>
         <span>${active ? '✓' : ''}</span>
       </div>`;
     }
@@ -759,16 +793,181 @@ async function pickModel(provider, modelId) {
   await fetchState();
 }
 
+function toggleOAuthFields() {
+  const auth = $("pfAuthType").value;
+  $("pfAPIKeyBlock").style.display = auth === "api_key" ? "grid" : "none";
+  $("pfOAuthBlock").style.display = auth === "oauth" ? "flex" : "none";
+}
+
+function applyPreset(kind) {
+  if (kind === "openai-compat") {
+    $("pfID").value = "local";
+    $("pfName").value = "Local OpenAI-Compatible";
+    $("pfProtocol").value = "openai";
+    $("pfAuthType").value = "none";
+    $("pfBaseURL").value = "http://127.0.0.1:8080/v1";
+    $("pfModels").value = "";
+    $("pfAutoDetect").checked = true;
+  } else if (kind === "openai-oauth") {
+    $("pfID").value = "openai-oauth";
+    $("pfName").value = "OpenAI (OAuth)";
+    $("pfProtocol").value = "openai";
+    $("pfAuthType").value = "oauth";
+    $("pfBaseURL").value = "https://api.openai.com/v1";
+    $("pfAuthURL").value = "https://auth.openai.com/oauth/authorize";
+    $("pfTokenURL").value = "https://auth.openai.com/oauth/token";
+    $("pfScopes").value = "openid profile email offline_access";
+    $("pfAutoDetect").checked = true;
+  } else if (kind === "anthropic-compat") {
+    $("pfID").value = "anthropic-custom";
+    $("pfName").value = "Anthropic Endpoint";
+    $("pfProtocol").value = "anthropic";
+    $("pfAuthType").value = "api_key";
+    $("pfBaseURL").value = "https://api.anthropic.com";
+    $("pfAutoDetect").checked = true;
+  }
+  toggleOAuthFields();
+}
+
+function openProviderForm(p) {
+  $("provForm").classList.add("open");
+  $("pfID").value = p ? p.id : "";
+  $("pfID").disabled = !!p;
+  $("pfName").value = p ? p.name : "";
+  $("pfProtocol").value = p ? p.protocol : "openai";
+  $("pfAuthType").value = p ? (p.auth_type || "api_key") : "api_key";
+  $("pfBaseURL").value = p ? (p.base_url || "") : "";
+  $("pfAPIKey").value = "";
+  $("pfAPIKeyEnv").value = p ? (p.api_key_env || "") : "";
+  $("pfAuthURL").value = p ? (p.oauth_authorize_url || "") : "";
+  $("pfTokenURL").value = p ? (p.oauth_token_url || "") : "";
+  $("pfClientID").value = p ? (p.oauth_client_id || "") : "";
+  $("pfScopes").value = p ? (p.oauth_scopes || "") : "";
+  $("pfModels").value = p && p.models ? p.models.join(", ") : "";
+  $("pfAutoDetect").checked = p ? !!p.auto_detect : true;
+  toggleOAuthFields();
+}
+
+function closeProviderForm() {
+  $("provForm").classList.remove("open");
+  $("pfID").disabled = false;
+}
+
+async function saveProviderForm() {
+  const id = $("pfID").value.trim().toLowerCase();
+  if (!id) {
+    $("settingsMsg").style.color = "var(--red)";
+    $("settingsMsg").textContent = "Provider ID is required";
+    return;
+  }
+  const models = $("pfModels").value.split(",").map(s => s.trim()).filter(Boolean);
+  const payload = {
+    id,
+    name: $("pfName").value.trim() || id,
+    protocol: $("pfProtocol").value,
+    auth_type: $("pfAuthType").value,
+    base_url: $("pfBaseURL").value.trim(),
+    api_key: $("pfAPIKey").value.trim(),
+    api_key_env: $("pfAPIKeyEnv").value.trim(),
+    oauth_authorize_url: $("pfAuthURL").value.trim(),
+    oauth_token_url: $("pfTokenURL").value.trim(),
+    oauth_client_id: $("pfClientID").value.trim(),
+    oauth_scopes: $("pfScopes").value.trim(),
+    models,
+    auto_detect: $("pfAutoDetect").checked
+  };
+  const res = await fetch("/api/providers", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload)
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    $("settingsMsg").style.color = "var(--red)";
+    $("settingsMsg").textContent = data.error || "Failed to save provider";
+    return;
+  }
+  closeProviderForm();
+  await fetchState();
+  populateSettingsForm();
+  $("settingsMsg").style.color = data.detect_error ? "var(--amber)" : "var(--green)";
+  $("settingsMsg").textContent = data.detect_error
+    ? `Saved provider (auto-detect failed: ${data.detect_error})`
+    : `Saved provider "${id}"`;
+}
+
+async function deleteProvider(id) {
+  const res = await fetch(`/api/providers/${encodeURIComponent(id)}`, { method: "DELETE" });
+  if (!res.ok) return;
+  await fetchState();
+  populateSettingsForm();
+}
+
+async function detectProviderModels(id, fromPopover) {
+  $("settingsMsg").style.color = "var(--text-muted)";
+  $("settingsMsg").textContent = `Detecting models from ${id}…`;
+  const res = await fetch(`/api/providers/${encodeURIComponent(id)}/detect`, { method: "POST" });
+  const data = await res.json();
+  if (!res.ok) {
+    if (fromPopover) alert(data.error || "Model detection failed");
+    $("settingsMsg").style.color = "var(--red)";
+    $("settingsMsg").textContent = data.error || "Model detection failed";
+    return;
+  }
+  await fetchState();
+  if (fromPopover) {
+    renderModelList($("modelSearchInput").value);
+  } else {
+    populateSettingsForm();
+    $("settingsMsg").style.color = "var(--green)";
+    $("settingsMsg").textContent = `Detected ${(data.models || []).length} models from ${id}`;
+  }
+}
+
+async function startProviderOAuth(id) {
+  $("settingsMsg").style.color = "var(--amber)";
+  $("settingsMsg").textContent = `Opening browser for ${id} OAuth sign-in…`;
+  const res = await fetch(`/api/providers/${encodeURIComponent(id)}/oauth/start`, { method: "POST" });
+  const data = await res.json();
+  if (!res.ok) {
+    $("settingsMsg").style.color = "var(--red)";
+    $("settingsMsg").textContent = data.error || "OAuth sign-in failed";
+    return;
+  }
+  await fetchState();
+  populateSettingsForm();
+  $("settingsMsg").style.color = "var(--green)";
+  $("settingsMsg").textContent = `Signed in to ${id} via OAuth`;
+}
+
+function renderProviderCards() {
+  const providers = (cfgState && cfgState.providers) || [];
+  $("providerCards").innerHTML = providers.map(p => {
+    const badge = authBadgeInfo(p);
+    const count = (p.models || []).length;
+    return `<div class="prov-card">
+      <div class="prov-top">
+        <div>
+          <strong>${escapeHTML(p.name)}</strong>
+          <span style="font-family:var(--mono);font-size:11px;color:var(--text-dim);margin-left:6px;">${escapeHTML(p.id)} · ${escapeHTML(p.protocol)}</span>
+        </div>
+        <span class="key-tag ${badge.ok ? '' : 'missing'}">${badge.text}</span>
+      </div>
+      <div style="font-family:var(--mono);font-size:11px;color:var(--text-dim);overflow:hidden;text-overflow:ellipsis;">${escapeHTML(p.base_url || '(default)')} · ${count} model${count === 1 ? '' : 's'}</div>
+      <div class="prov-actions">
+        <button class="btn sm" onclick='openProviderForm(${JSON.stringify(p).replace(/'/g, "&#39;")})'>Edit</button>
+        <button class="btn sm" onclick="detectProviderModels('${escapeHTML(p.id)}', false)">Detect Models</button>
+        ${p.auth_type === "oauth" ? `<button class="btn sm" onclick="startProviderOAuth('${escapeHTML(p.id)}')">Sign in (OAuth)</button>` : ""}
+        <button class="btn sm danger" onclick="deleteProvider('${escapeHTML(p.id)}')">Delete</button>
+      </div>
+    </div>`;
+  }).join("");
+}
+
 function populateSettingsForm() {
   if (!cfgState) return;
-  $("cfgProvider").value = cfgState.provider || "openai";
-  $("cfgModel").value = cfgState.model || "";
+  renderProviderCards();
   $("cfgWorkDir").value = cfgState.work_dir || "";
-  $("cfgAnthKey").value = "";
-  $("cfgAnthURL").value = cfgState.anthropic_base_url || "";
-  $("cfgOpenAIKey").value = "";
-  $("cfgOpenAIURL").value = cfgState.openai_base_url || "";
-  $("cfgORKey").value = "";
   $("cfgContextLimit").value = cfgState.context_limit || 128000;
   $("cfgKeepRecent").value = cfgState.keep_recent_messages || 16;
   $("cfgMaxTokens").value = cfgState.max_tokens || 8192;
@@ -776,23 +975,15 @@ function populateSettingsForm() {
   $("cfgMCP").value = cfgState.mcp_servers && Object.keys(cfgState.mcp_servers).length
     ? JSON.stringify(cfgState.mcp_servers, null, 2)
     : "{}";
-
-  const setBadge = (id, ok) => {
-    const el = $(id);
-    el.textContent = ok ? "configured" : "not set";
-    el.className = "key-tag" + (ok ? "" : " missing");
-  };
-  setBadge("cfgAnthBadge", cfgState.has_anthropic_key);
-  setBadge("cfgOpenAIBadge", cfgState.has_openai_key);
-  setBadge("cfgORBadge", cfgState.has_openrouter_key);
-  $("settingsMsg").textContent = "";
 }
 
 function openSettings() {
   const isOpen = $("settingsDrawer").classList.contains("open");
   closeDrawers();
   if (!isOpen) {
+    closeProviderForm();
     populateSettingsForm();
+    $("settingsMsg").textContent = "";
     $("settingsDrawer").classList.add("open");
   }
 }
@@ -810,20 +1001,13 @@ async function saveSettings() {
     }
   }
   const payload = {
-    provider: $("cfgProvider").value,
-    model: $("cfgModel").value.trim(),
     work_dir: $("cfgWorkDir").value.trim(),
-    anthropic_base_url: $("cfgAnthURL").value.trim(),
-    openai_base_url: $("cfgOpenAIURL").value.trim(),
     context_limit: parseInt($("cfgContextLimit").value, 10) || 128000,
     keep_recent_messages: parseInt($("cfgKeepRecent").value, 10) || 16,
     max_tokens: parseInt($("cfgMaxTokens").value, 10) || 8192,
     max_steps_per_turn: parseInt($("cfgMaxSteps").value, 10) || 40,
     mcp_servers: mcpServers
   };
-  if ($("cfgAnthKey").value.trim()) payload.anthropic_api_key = $("cfgAnthKey").value.trim();
-  if ($("cfgOpenAIKey").value.trim()) payload.openai_api_key = $("cfgOpenAIKey").value.trim();
-  if ($("cfgORKey").value.trim()) payload.openrouter_api_key = $("cfgORKey").value.trim();
 
   const res = await fetch("/api/config", {
     method: "PUT",

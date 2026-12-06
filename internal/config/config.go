@@ -17,14 +17,122 @@ type MCPServerConfig struct {
 	Headers map[string]string `json:"headers,omitempty"`
 }
 
+// ProviderConfig describes a dynamically registered LLM provider endpoint.
+type ProviderConfig struct {
+	ID         string            `json:"id"`
+	Name       string            `json:"name"`
+	Protocol   string            `json:"protocol"` // "anthropic" or "openai"
+	BaseURL    string            `json:"base_url,omitempty"`
+	AuthType   string            `json:"auth_type,omitempty"` // "api_key" (default), "oauth", or "none"
+	APIKey     string            `json:"api_key,omitempty"`
+	APIKeyEnv  string            `json:"api_key_env,omitempty"`
+	Headers    map[string]string `json:"headers,omitempty"`
+	Models     []string          `json:"models,omitempty"`
+	AutoDetect bool              `json:"auto_detect,omitempty"`
+
+	// OAuth 2.0 PKCE fields (used when AuthType == "oauth").
+	OAuthAuthorizeURL string `json:"oauth_authorize_url,omitempty"`
+	OAuthTokenURL     string `json:"oauth_token_url,omitempty"`
+	OAuthClientID     string `json:"oauth_client_id,omitempty"`
+	OAuthScopes       string `json:"oauth_scopes,omitempty"`
+	OAuthAccessToken  string `json:"oauth_access_token,omitempty"`
+	OAuthRefreshToken string `json:"oauth_refresh_token,omitempty"`
+	OAuthExpiresAt    int64  `json:"oauth_expires_at,omitempty"`
+}
+
+// HasAuth reports whether this provider is ready to authenticate (or needs no auth).
+func (p ProviderConfig) HasAuth() bool {
+	switch p.AuthType {
+	case "none":
+		return true
+	case "oauth":
+		return strings.TrimSpace(p.OAuthAccessToken) != "" || strings.TrimSpace(p.OAuthRefreshToken) != ""
+	default:
+		if strings.TrimSpace(p.APIKey) != "" {
+			return true
+		}
+		if p.APIKeyEnv != "" && strings.TrimSpace(os.Getenv(p.APIKeyEnv)) != "" {
+			return true
+		}
+		return false
+	}
+}
+
+// EffectiveToken returns the API key or OAuth access token for this provider.
+func (p ProviderConfig) EffectiveToken() string {
+	switch p.AuthType {
+	case "none":
+		return ""
+	case "oauth":
+		return strings.TrimSpace(p.OAuthAccessToken)
+	default:
+		if k := strings.TrimSpace(p.APIKey); k != "" {
+			return k
+		}
+		if p.APIKeyEnv != "" {
+			return strings.TrimSpace(os.Getenv(p.APIKeyEnv))
+		}
+		return ""
+	}
+}
+
+// DefaultProviders returns the built-in starter providers.
+func DefaultProviders() []ProviderConfig {
+	return []ProviderConfig{
+		{
+			ID:        "anthropic",
+			Name:      "Anthropic",
+			Protocol:  "anthropic",
+			BaseURL:   "https://api.anthropic.com",
+			AuthType:  "api_key",
+			APIKeyEnv: "ANTHROPIC_API_KEY",
+			Models: []string{
+				"claude-sonnet-4-20250514",
+				"claude-opus-4-20250514",
+				"claude-3-7-sonnet-latest",
+				"claude-3-5-haiku-latest",
+			},
+		},
+		{
+			ID:        "openai",
+			Name:      "OpenAI",
+			Protocol:  "openai",
+			BaseURL:   "https://api.openai.com/v1",
+			AuthType:  "api_key",
+			APIKeyEnv: "OPENAI_API_KEY",
+			Models: []string{
+				"gpt-4.1",
+				"gpt-4.1-mini",
+				"o3",
+				"o4-mini",
+			},
+		},
+		{
+			ID:        "openrouter",
+			Name:      "OpenRouter",
+			Protocol:  "openai",
+			BaseURL:   "https://openrouter.ai/api/v1",
+			AuthType:  "api_key",
+			APIKeyEnv: "OPENROUTER_API_KEY",
+			Models: []string{
+				"anthropic/claude-sonnet-4",
+				"openai/gpt-4.1",
+				"google/gemini-2.5-pro",
+				"deepseek/deepseek-r1",
+			},
+		},
+	}
+}
+
 // Config holds runtime settings for the agent harness.
 type Config struct {
 	HomeDir            string                     `json:"home_dir,omitempty"`
 	WorkDir            string                     `json:"work_dir,omitempty"`
-	Provider           string                     `json:"provider,omitempty"` // "anthropic", "openai", or "openrouter"
+	Provider           string                     `json:"provider,omitempty"`
 	Model              string                     `json:"model,omitempty"`
 	BaseURL            string                     `json:"base_url,omitempty"`
 	APIKey             string                     `json:"api_key,omitempty"`
+	Providers          []ProviderConfig           `json:"providers,omitempty"`
 	AnthropicAPIKey    string                     `json:"anthropic_api_key,omitempty"`
 	AnthropicBaseURL   string                     `json:"anthropic_base_url,omitempty"`
 	OpenAIAPIKey       string                     `json:"openai_api_key,omitempty"`
@@ -90,15 +198,60 @@ func Load() (Config, error) {
 	return cfg, nil
 }
 
-// ApplyModelSpec parses either "provider/model" or a bare model name and updates Provider/Model.
+// FindProvider returns the registered provider matching id (case-insensitive).
+func (c Config) FindProvider(id string) (ProviderConfig, bool) {
+	want := strings.ToLower(strings.TrimSpace(id))
+	for _, p := range c.Providers {
+		if strings.ToLower(p.ID) == want {
+			return p, true
+		}
+	}
+	return ProviderConfig{}, false
+}
+
+// UpsertProvider adds or replaces a provider entry by ID.
+func (c *Config) UpsertProvider(p ProviderConfig) {
+	p.ID = strings.ToLower(strings.TrimSpace(p.ID))
+	if p.Name == "" {
+		p.Name = p.ID
+	}
+	if p.Protocol == "" {
+		p.Protocol = "openai"
+	}
+	if p.AuthType == "" {
+		p.AuthType = "api_key"
+	}
+	for i := range c.Providers {
+		if strings.ToLower(c.Providers[i].ID) == p.ID {
+			c.Providers[i] = p
+			return
+		}
+	}
+	c.Providers = append(c.Providers, p)
+}
+
+// RemoveProvider deletes a provider by ID.
+func (c *Config) RemoveProvider(id string) bool {
+	want := strings.ToLower(strings.TrimSpace(id))
+	for i := range c.Providers {
+		if strings.ToLower(c.Providers[i].ID) == want {
+			c.Providers = append(c.Providers[:i], c.Providers[i+1:]...)
+			return true
+		}
+	}
+	return false
+}
+
+// ApplyModelSpec parses either "<provider_id>/<model>" or a bare model name and updates Provider/Model.
 func (c *Config) ApplyModelSpec(spec string) {
 	spec = strings.TrimSpace(spec)
 	if spec == "" {
 		return
 	}
+	c.ensureProviders()
 	if idx := strings.Index(spec, "/"); idx > 0 {
 		prefix := strings.ToLower(spec[:idx])
-		if prefix == "anthropic" || prefix == "openai" || prefix == "openrouter" {
+		if _, ok := c.FindProvider(prefix); ok {
 			c.Provider = prefix
 			c.Model = spec[idx+1:]
 			c.APIKey = ""
@@ -110,41 +263,89 @@ func (c *Config) ApplyModelSpec(spec string) {
 	c.Model = spec
 	lower := strings.ToLower(spec)
 	if strings.HasPrefix(lower, "claude") {
-		c.Provider = "anthropic"
-		c.APIKey = ""
-		c.BaseURL = ""
+		if _, ok := c.FindProvider("anthropic"); ok && c.Provider == "" {
+			c.Provider = "anthropic"
+		}
 	} else if c.Provider == "" {
 		c.Provider = "openai"
 	}
 	c.ResolveDefaults()
 }
 
-// EffectiveCredentials returns the resolved (protocol, baseURL, apiKey) for the active provider.
-func (c Config) EffectiveCredentials() (protocol, baseURL, apiKey string) {
-	switch c.Provider {
-	case "anthropic":
-		base := firstNonEmpty(c.BaseURL, c.AnthropicBaseURL, os.Getenv("ANTHROPIC_BASE_URL"), "https://api.anthropic.com")
-		key := firstNonEmpty(c.APIKey, c.AnthropicAPIKey, os.Getenv("ANTHROPIC_API_KEY"))
-		return "anthropic", base, key
-	case "openrouter":
-		base := firstNonEmpty(c.BaseURL, "https://openrouter.ai/api/v1")
-		key := firstNonEmpty(c.APIKey, c.OpenRouterAPIKey, os.Getenv("OPENROUTER_API_KEY"))
-		return "openai", base, key
-	default:
-		base := firstNonEmpty(c.BaseURL, c.OpenAIBaseURL, os.Getenv("OPENAI_BASE_URL"))
-		key := firstNonEmpty(c.APIKey, c.OpenAIAPIKey, os.Getenv("OPENAI_API_KEY"))
-		if base == "" && key == "" && firstNonEmpty(c.OpenRouterAPIKey, os.Getenv("OPENROUTER_API_KEY")) != "" {
-			base = "https://openrouter.ai/api/v1"
-			key = firstNonEmpty(c.OpenRouterAPIKey, os.Getenv("OPENROUTER_API_KEY"))
+// ActiveProvider returns the ProviderConfig for the currently selected provider.
+func (c Config) ActiveProvider() ProviderConfig {
+	if p, ok := c.FindProvider(c.Provider); ok {
+		if c.BaseURL != "" {
+			p.BaseURL = c.BaseURL
 		}
-		if base == "" {
-			base = "https://api.openai.com/v1"
+		if c.APIKey != "" {
+			p.APIKey = c.APIKey
 		}
-		return "openai", base, key
+		return p
+	}
+	proto := "openai"
+	if c.Provider == "anthropic" {
+		proto = "anthropic"
+	}
+	return ProviderConfig{
+		ID:       c.Provider,
+		Name:     c.Provider,
+		Protocol: proto,
+		BaseURL:  c.BaseURL,
+		AuthType: "api_key",
+		APIKey:   c.APIKey,
 	}
 }
 
-// ResolveDefaults infers provider, model, base URL, and API key from environment when unset.
+// EffectiveCredentials returns the resolved (protocol, baseURL, token) for the active provider.
+func (c Config) EffectiveCredentials() (protocol, baseURL, apiKey string) {
+	p := c.ActiveProvider()
+	protocol = p.Protocol
+	if protocol == "" {
+		protocol = "openai"
+	}
+	baseURL = p.BaseURL
+	if baseURL == "" {
+		if protocol == "anthropic" {
+			baseURL = firstNonEmpty(os.Getenv("ANTHROPIC_BASE_URL"), "https://api.anthropic.com")
+		} else {
+			baseURL = firstNonEmpty(os.Getenv("OPENAI_BASE_URL"), "https://api.openai.com/v1")
+		}
+	}
+	apiKey = p.EffectiveToken()
+	return protocol, baseURL, apiKey
+}
+
+func (c *Config) ensureProviders() {
+	if len(c.Providers) == 0 {
+		c.Providers = DefaultProviders()
+	}
+	// Migrate legacy top-level per-provider keys/URLs into provider entries.
+	for i := range c.Providers {
+		switch c.Providers[i].ID {
+		case "anthropic":
+			if c.AnthropicAPIKey != "" && c.Providers[i].APIKey == "" {
+				c.Providers[i].APIKey = c.AnthropicAPIKey
+			}
+			if c.AnthropicBaseURL != "" {
+				c.Providers[i].BaseURL = c.AnthropicBaseURL
+			}
+		case "openai":
+			if c.OpenAIAPIKey != "" && c.Providers[i].APIKey == "" {
+				c.Providers[i].APIKey = c.OpenAIAPIKey
+			}
+			if c.OpenAIBaseURL != "" {
+				c.Providers[i].BaseURL = c.OpenAIBaseURL
+			}
+		case "openrouter":
+			if c.OpenRouterAPIKey != "" && c.Providers[i].APIKey == "" {
+				c.Providers[i].APIKey = c.OpenRouterAPIKey
+			}
+		}
+	}
+}
+
+// ResolveDefaults infers provider, model, base URL, and API key from config/env when unset.
 func (c *Config) ResolveDefaults() {
 	if c.HomeDir == "" {
 		c.HomeDir = DefaultHomeDir()
@@ -162,35 +363,34 @@ func (c *Config) ResolveDefaults() {
 		c.MaxStepsPerTurn = 40
 	}
 
+	c.ensureProviders()
+
 	if c.Provider == "" {
-		switch {
-		case strings.HasPrefix(strings.ToLower(c.Model), "claude"):
+		if strings.HasPrefix(strings.ToLower(c.Model), "claude") {
 			c.Provider = "anthropic"
-		case firstNonEmpty(c.AnthropicAPIKey, os.Getenv("ANTHROPIC_API_KEY")) != "":
-			c.Provider = "anthropic"
-		case firstNonEmpty(c.OpenAIAPIKey, os.Getenv("OPENAI_API_KEY")) != "":
-			c.Provider = "openai"
-		case firstNonEmpty(c.OpenRouterAPIKey, os.Getenv("OPENROUTER_API_KEY")) != "":
-			c.Provider = "openrouter"
-		default:
-			c.Provider = "openai"
+		} else {
+			// Pick the first registered provider that has credentials configured.
+			for _, p := range c.Providers {
+				if p.HasAuth() {
+					c.Provider = p.ID
+					break
+				}
+			}
+			if c.Provider == "" && len(c.Providers) > 0 {
+				c.Provider = c.Providers[0].ID
+			}
 		}
 	}
 
 	if c.Model == "" {
-		switch c.Provider {
-		case "anthropic":
+		if p, ok := c.FindProvider(c.Provider); ok && len(p.Models) > 0 {
+			c.Model = p.Models[0]
+		} else if c.Provider == "anthropic" {
 			c.Model = "claude-sonnet-4-20250514"
-		case "openrouter":
-			c.Model = "anthropic/claude-sonnet-4"
-		default:
+		} else {
 			c.Model = "gpt-4.1"
 		}
 	}
-
-	_, base, key := c.EffectiveCredentials()
-	c.BaseURL = base
-	c.APIKey = key
 }
 
 // Save writes persistent user settings to ~/.spindle/config.json (0600).
@@ -202,11 +402,15 @@ func (c Config) Save() error {
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		return err
 	}
-	// Strip ephemeral resolved APIKey/BaseURL so per-provider fields & env vars stay clean.
 	toSave := c
 	toSave.HomeDir = ""
 	toSave.APIKey = ""
 	toSave.BaseURL = ""
+	toSave.AnthropicAPIKey = ""
+	toSave.AnthropicBaseURL = ""
+	toSave.OpenAIAPIKey = ""
+	toSave.OpenAIBaseURL = ""
+	toSave.OpenRouterAPIKey = ""
 	data, err := json.MarshalIndent(toSave, "", "  ")
 	if err != nil {
 		return err

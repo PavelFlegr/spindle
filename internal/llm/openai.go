@@ -13,11 +13,13 @@ import (
 )
 
 // OpenAIClient streams responses from any OpenAI-compatible Chat Completions endpoint
-// (OpenAI, OpenRouter, local vLLM, llama.cpp, etc.).
+// (OpenAI, OpenRouter, local vLLM, llama.cpp, OAuth endpoints, etc.).
 type OpenAIClient struct {
-	BaseURL string
-	APIKey  string
-	HTTP    *http.Client
+	BaseURL     string
+	APIKey      string
+	Headers     map[string]string
+	TokenSource func(ctx context.Context) (string, error)
+	HTTP        *http.Client
 }
 
 func NewOpenAIClient(baseURL, apiKey string) *OpenAIClient {
@@ -91,8 +93,19 @@ func (c *OpenAIClient) Stream(ctx context.Context, req Request, onEvent func(Str
 		return Response{}, err
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
-	if c.APIKey != "" {
-		httpReq.Header.Set("Authorization", "Bearer "+c.APIKey)
+	for k, v := range c.Headers {
+		httpReq.Header.Set(k, v)
+	}
+	tok := c.APIKey
+	if c.TokenSource != nil {
+		if t, err := c.TokenSource(ctx); err != nil {
+			return Response{}, fmt.Errorf("openai auth: %w", err)
+		} else if t != "" {
+			tok = t
+		}
+	}
+	if tok != "" {
+		httpReq.Header.Set("Authorization", "Bearer "+tok)
 	}
 
 	httpResp, err := c.HTTP.Do(httpReq)
