@@ -59,12 +59,17 @@ func NewProvider(cfg config.Config) (Provider, error) {
 		c.UseBearer = p.AuthType == "oauth"
 		c.TokenSource = tokenSource
 		return c, nil
+	case "openai-codex":
+		c := NewCodexClient(baseURL, apiKey)
+		c.Headers = p.Headers
+		c.TokenSource = tokenSource
+		return c, nil
 	case "openai":
 		c := NewOpenAIClient(baseURL, apiKey)
 		c.Headers = p.Headers
 		c.TokenSource = tokenSource
 		return c, nil
 	default:
-		return nil, fmt.Errorf("unsupported protocol %q for provider %q (expected anthropic or openai)", protocol, p.ID)
+		return nil, fmt.Errorf("unsupported protocol %q for provider %q (expected anthropic, openai, or openai-codex)", protocol, p.ID)
 	}
 }

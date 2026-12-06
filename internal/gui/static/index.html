@@ -397,9 +397,9 @@
 
     <div class="prov-form" id="provForm">
       <div class="preset-row">
+        <button class="btn sm" type="button" onclick="quickAddCodex()">+ OpenAI Codex (ChatGPT)</button>
         <button class="btn sm" type="button" onclick="applyPreset('openai-compat')">OpenAI-Compatible</button>
-        <button class="btn sm" type="button" onclick="applyPreset('openai-oauth')">OpenAI OAuth (PKCE)</button>
-        <button class="btn sm" type="button" onclick="applyPreset('anthropic-compat')">Anthropic-Compatible</button>
+        <button class="btn sm" type="button" onclick="applyPreset('anthropic-compat')">Anthropic</button>
       </div>
       <div class="field-grid">
         <div class="field"><label>ID (slug)</label><input id="pfID" placeholder="local-vllm" /></div>
@@ -408,8 +408,9 @@
       <div class="field-grid">
         <div class="field">
           <label>Protocol</label>
-          <select id="pfProtocol">
+          <select id="pfProtocol" onchange="toggleOAuthFields()">
             <option value="openai">OpenAI-compatible</option>
+            <option value="openai-codex">OpenAI Codex (ChatGPT OAuth)</option>
             <option value="anthropic">Anthropic</option>
           </select>
         </div>
@@ -797,9 +798,29 @@ async function pickModel(provider, modelId) {
 }
 
 function toggleOAuthFields() {
+  const proto = $("pfProtocol").value;
+  if (proto === "openai-codex") {
+    $("pfAuthType").value = "oauth";
+    $("pfAPIKeyBlock").style.display = "none";
+    $("pfOAuthBlock").style.display = "none"; // built-in Codex OAuth needs no manual URLs or client_id
+    return;
+  }
   const auth = $("pfAuthType").value;
   $("pfAPIKeyBlock").style.display = auth === "api_key" ? "grid" : "none";
   $("pfOAuthBlock").style.display = auth === "oauth" ? "flex" : "none";
+}
+
+async function quickAddCodex() {
+  const res = await fetch("/api/providers", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id: "openai-codex", name: "OpenAI Codex (ChatGPT)", protocol: "openai-codex", auth_type: "oauth" })
+  });
+  if (!res.ok) return;
+  closeProviderForm();
+  await fetchState();
+  populateSettingsForm();
+  await startProviderOAuth("openai-codex");
 }
 
 function applyPreset(kind) {
@@ -958,9 +979,11 @@ function renderProviderCards() {
       </div>
       <div style="font-family:var(--mono);font-size:11px;color:var(--text-dim);overflow:hidden;text-overflow:ellipsis;">${escapeHTML(p.base_url || '(default)')} · ${count} model${count === 1 ? '' : 's'}</div>
       <div class="prov-actions">
-        <button class="btn sm" onclick='openProviderForm(${JSON.stringify(p).replace(/'/g, "&#39;")})'>Edit</button>
-        <button class="btn sm" onclick="detectProviderModels('${escapeHTML(p.id)}', false)">Detect Models</button>
-        ${p.auth_type === "oauth" ? `<button class="btn sm" onclick="startProviderOAuth('${escapeHTML(p.id)}')">Sign in (OAuth)</button>` : ""}
+        ${p.protocol === "openai-codex"
+          ? `<button class="btn sm" onclick="startProviderOAuth('${escapeHTML(p.id)}')">${p.has_auth ? 'Re-sign in' : 'Sign in with ChatGPT'}</button>`
+          : `<button class="btn sm" onclick='openProviderForm(${JSON.stringify(p).replace(/'/g, "&#39;")})'>Edit</button>
+             <button class="btn sm" onclick="detectProviderModels('${escapeHTML(p.id)}', false)">Detect Models</button>
+             ${p.auth_type === "oauth" ? `<button class="btn sm" onclick="startProviderOAuth('${escapeHTML(p.id)}')">Sign in (OAuth)</button>` : ""}`}
         <button class="btn sm danger" onclick="deleteProvider('${escapeHTML(p.id)}')">Delete</button>
       </div>
     </div>`;

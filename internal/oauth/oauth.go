@@ -43,13 +43,30 @@ func StartPKCEFlow(ctx context.Context, p config.ProviderConfig, openURL func(st
 	sum := sha256.Sum256([]byte(verifier))
 	challenge := base64.RawURLEncoding.EncodeToString(sum[:])
 
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	listenAddr := "127.0.0.1:0"
+	callbackPath := "/auth/callback"
+	fixedRedirect := strings.TrimSpace(p.OAuthRedirectURI)
+	if fixedRedirect != "" {
+		if u, err := url.Parse(fixedRedirect); err == nil {
+			if port := u.Port(); port != "" {
+				listenAddr = "127.0.0.1:" + port
+			}
+			if u.Path != "" {
+				callbackPath = u.Path
+			}
+		}
+	}
+
+	ln, err := net.Listen("tcp", listenAddr)
 	if err != nil {
-		return TokenResponse{}, fmt.Errorf("oauth loopback listen: %w", err)
+		return TokenResponse{}, fmt.Errorf("oauth loopback listen (%s): %w", listenAddr, err)
 	}
 	defer ln.Close()
 
-	redirectURI := fmt.Sprintf("http://%s/auth/callback", ln.Addr().String())
+	redirectURI := fixedRedirect
+	if redirectURI == "" {
+		redirectURI = fmt.Sprintf("http://%s%s", ln.Addr().String(), callbackPath)
+	}
 
 	type cbResult struct {
 		code string
@@ -58,7 +75,7 @@ func StartPKCEFlow(ctx context.Context, p config.ProviderConfig, openURL func(st
 	cbCh := make(chan cbResult, 1)
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("/auth/callback", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc(callbackPath, func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		if errMsg := q.Get("error"); errMsg != "" {
 			desc := q.Get("error_description")
@@ -106,6 +123,11 @@ func StartPKCEFlow(ctx context.Context, p config.ProviderConfig, openURL func(st
 	q.Set("code_challenge_method", "S256")
 	if strings.TrimSpace(p.OAuthScopes) != "" {
 		q.Set("scope", strings.TrimSpace(p.OAuthScopes))
+	}
+	if p.Protocol == "openai-codex" {
+		q.Set("id_token_add_organizations", "true")
+		q.Set("codex_cli_simplified_flow", "true")
+		q.Set("originator", "spindle")
 	}
 	authURL.RawQuery = q.Encode()
 

@@ -33,6 +33,7 @@ type ProviderConfig struct {
 	// OAuth 2.0 PKCE fields (used when AuthType == "oauth").
 	OAuthAuthorizeURL string `json:"oauth_authorize_url,omitempty"`
 	OAuthTokenURL     string `json:"oauth_token_url,omitempty"`
+	OAuthRedirectURI  string `json:"oauth_redirect_uri,omitempty"`
 	OAuthClientID     string `json:"oauth_client_id,omitempty"`
 	OAuthScopes       string `json:"oauth_scopes,omitempty"`
 	OAuthAccessToken  string `json:"oauth_access_token,omitempty"`
@@ -76,9 +77,32 @@ func (p ProviderConfig) EffectiveToken() string {
 	}
 }
 
+// OpenAICodexProvider returns the built-in one-click OpenAI Codex (ChatGPT OAuth) provider.
+func OpenAICodexProvider() ProviderConfig {
+	return ProviderConfig{
+		ID:                "openai-codex",
+		Name:              "OpenAI Codex (ChatGPT)",
+		Protocol:          "openai-codex",
+		BaseURL:           "https://chatgpt.com/backend-api",
+		AuthType:          "oauth",
+		OAuthAuthorizeURL: "https://auth.openai.com/oauth/authorize",
+		OAuthTokenURL:     "https://auth.openai.com/oauth/token",
+		OAuthRedirectURI:  "http://localhost:1455/auth/callback",
+		OAuthClientID:     "app_EMoamEEZ73f0CkXaXp7hrann",
+		OAuthScopes:       "openid profile email offline_access",
+		Models: []string{
+			"gpt-5.4",
+			"gpt-5.4-mini",
+			"gpt-5.3-codex-spark",
+			"gpt-5.5",
+		},
+	}
+}
+
 // DefaultProviders returns the built-in starter providers.
 func DefaultProviders() []ProviderConfig {
 	return []ProviderConfig{
+		OpenAICodexProvider(),
 		{
 			ID:        "anthropic",
 			Name:      "Anthropic",
@@ -218,6 +242,31 @@ func (c *Config) UpsertProvider(p ProviderConfig) {
 	if p.Protocol == "" {
 		p.Protocol = "openai"
 	}
+	if p.Protocol == "openai-codex" {
+		def := OpenAICodexProvider()
+		p.AuthType = "oauth"
+		if p.BaseURL == "" {
+			p.BaseURL = def.BaseURL
+		}
+		if p.OAuthAuthorizeURL == "" {
+			p.OAuthAuthorizeURL = def.OAuthAuthorizeURL
+		}
+		if p.OAuthTokenURL == "" {
+			p.OAuthTokenURL = def.OAuthTokenURL
+		}
+		if p.OAuthRedirectURI == "" {
+			p.OAuthRedirectURI = def.OAuthRedirectURI
+		}
+		if p.OAuthClientID == "" {
+			p.OAuthClientID = def.OAuthClientID
+		}
+		if p.OAuthScopes == "" {
+			p.OAuthScopes = def.OAuthScopes
+		}
+		if len(p.Models) == 0 {
+			p.Models = def.Models
+		}
+	}
 	if p.AuthType == "" {
 		p.AuthType = "api_key"
 	}
@@ -306,9 +355,12 @@ func (c Config) EffectiveCredentials() (protocol, baseURL, apiKey string) {
 	}
 	baseURL = p.BaseURL
 	if baseURL == "" {
-		if protocol == "anthropic" {
+		switch protocol {
+		case "anthropic":
 			baseURL = firstNonEmpty(os.Getenv("ANTHROPIC_BASE_URL"), "https://api.anthropic.com")
-		} else {
+		case "openai-codex":
+			baseURL = "https://chatgpt.com/backend-api"
+		default:
 			baseURL = firstNonEmpty(os.Getenv("OPENAI_BASE_URL"), "https://api.openai.com/v1")
 		}
 	}
