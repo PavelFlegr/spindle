@@ -1,0 +1,692 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>spindle</title>
+  <style>
+    :root {
+      --bg: #111215;
+      --bg-sidebar: #16181d;
+      --bg-elev: #1c1f26;
+      --bg-hover: #242833;
+      --border: rgba(255, 255, 255, 0.08);
+      --border-strong: rgba(255, 255, 255, 0.14);
+      --text: rgba(255, 255, 255, 0.92);
+      --text-muted: rgba(255, 255, 255, 0.56);
+      --text-dim: rgba(255, 255, 255, 0.36);
+      --accent: #7aa2f7;
+      --green: #73daca;
+      --amber: #e0af68;
+      --red: #f7768e;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0; padding: 0; height: 100%;
+      background: var(--bg); color: var(--text);
+      font-family: var(--sans); font-size: 14px; line-height: 1.55;
+      overflow: hidden;
+    }
+    .app { display: flex; flex-direction: column; height: 100vh; }
+
+    /* Top 40px Hermes-style titlebar */
+    .titlebar {
+      height: 40px; flex: 0 0 40px;
+      display: flex; align-items: center; gap: 8px; padding: 0 12px;
+      background: var(--bg-sidebar); border-bottom: 1px solid var(--border);
+      user-select: none;
+    }
+    .icon-btn {
+      background: transparent; border: 1px solid transparent; color: var(--text-muted);
+      border-radius: 6px; padding: 4px 8px; cursor: pointer; font-size: 13px;
+      display: inline-flex; align-items: center; gap: 5px;
+    }
+    .icon-btn:hover { background: var(--bg-hover); color: var(--text); }
+    .tab-pill {
+      background: var(--bg-elev); border: 1px solid var(--border);
+      border-radius: 7px; padding: 3px 10px; font-size: 12.5px; color: var(--text);
+      max-width: 340px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .spacer { flex: 1; }
+    .status-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--green); display: inline-block; }
+    .status-dot.offline { background: var(--red); }
+
+    /* Main split */
+    .body { flex: 1; display: flex; min-height: 0; }
+
+    /* Left 240px sidebar */
+    .sidebar {
+      width: 240px; flex: 0 0 240px;
+      background: var(--bg-sidebar); border-right: 1px solid var(--border);
+      display: flex; flex-direction: column; min-height: 0;
+    }
+    .sidebar.hidden { display: none; }
+    .sidebar-top { padding: 10px; border-bottom: 1px solid var(--border); }
+    .new-btn {
+      width: 100%; background: var(--bg-elev); color: var(--text);
+      border: 1px solid var(--border); border-radius: 8px;
+      padding: 7px 10px; cursor: pointer; text-align: left; font-size: 13px;
+    }
+    .new-btn:hover { background: var(--bg-hover); border-color: var(--border-strong); }
+    .sidebar-scroll { flex: 1; overflow-y: auto; padding: 8px; }
+    .section-hdr {
+      font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase;
+      color: var(--text-dim); padding: 10px 6px 4px;
+      display: flex; justify-content: space-between;
+    }
+    .list-item {
+      display: flex; align-items: center; justify-content: space-between; gap: 6px;
+      padding: 6px 8px; border-radius: 7px; cursor: pointer; font-size: 13px; color: var(--text-muted);
+    }
+    .list-item:hover { background: var(--bg-hover); color: var(--text); }
+    .list-item.active { background: var(--bg-elev); color: var(--text); }
+    .list-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+    .list-meta { font-size: 11px; color: var(--text-dim); flex-shrink: 0; }
+    .dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
+    .dot.running { background: var(--amber); box-shadow: 0 0 6px var(--amber); }
+    .dot.idle { background: var(--green); }
+    .dot.error { background: var(--red); }
+    .dot.stopped { background: var(--text-dim); }
+    .sidebar-footer {
+      padding: 8px 10px; border-top: 1px solid var(--border);
+      display: flex; justify-content: space-between; align-items: center;
+      font-size: 12px; color: var(--text-dim);
+    }
+
+    /* Center reading column (760px max) */
+    .main { flex: 1; display: flex; flex-direction: column; min-width: 0; position: relative; }
+    .transcript-wrap { flex: 1; overflow-y: auto; padding: 24px 20px 16px; }
+    .transcript { max-width: 760px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
+    .empty-state {
+      margin: 18vh auto 0; text-align: center; color: var(--text-dim);
+    }
+    .empty-wordmark {
+      font-size: 28px; font-weight: 600; letter-spacing: 0.08em; color: var(--text);
+      margin-bottom: 8px;
+    }
+    .compact-banner {
+      background: rgba(224, 175, 104, 0.08); border: 1px solid rgba(224, 175, 104, 0.25);
+      color: var(--amber); border-radius: 8px; padding: 8px 12px; font-size: 12.5px;
+    }
+    .msg { display: flex; flex-direction: column; gap: 6px; }
+    .msg.user { align-items: flex-end; }
+    .msg.user .bubble {
+      background: var(--bg-elev); border: 1px solid var(--border);
+      border-radius: 12px; padding: 10px 14px; max-width: 85%; white-space: pre-wrap;
+    }
+    .msg.assistant .prose { color: var(--text); }
+    .prose p { margin: 0 0 10px; }
+    .prose p:last-child { margin-bottom: 0; }
+    .prose pre {
+      background: #0c0d10; border: 1px solid var(--border); border-radius: 8px;
+      padding: 10px 12px; overflow-x: auto; font-family: var(--mono); font-size: 12.5px;
+    }
+    .prose code {
+      font-family: var(--mono); font-size: 12.5px;
+      background: rgba(255,255,255,0.06); padding: 1px 4px; border-radius: 4px;
+    }
+    .prose pre code { background: transparent; padding: 0; }
+    .prose ul, .prose ol { margin: 6px 0 10px 20px; padding: 0; }
+
+    /* Codemode card */
+    details.tool-card {
+      background: #14161b; border: 1px solid var(--border); border-radius: 8px;
+      overflow: hidden; font-size: 12.5px;
+    }
+    details.tool-card.error { border-color: rgba(247, 118, 142, 0.4); }
+    details.tool-card summary {
+      padding: 7px 10px; cursor: pointer; color: var(--text-muted);
+      font-family: var(--mono); display: flex; align-items: center; gap: 8px;
+      list-style: none;
+    }
+    details.tool-card summary::-webkit-details-marker { display: none; }
+    .badge {
+      font-size: 10.5px; padding: 1px 6px; border-radius: 4px; font-family: var(--mono);
+      background: rgba(122, 162, 247, 0.14); color: var(--accent);
+    }
+    .badge.err { background: rgba(247, 118, 142, 0.16); color: var(--red); }
+    .tool-body { border-top: 1px solid var(--border); padding: 8px 10px; }
+    .tool-body pre {
+      margin: 0 0 8px; white-space: pre-wrap; word-break: break-word;
+      font-family: var(--mono); font-size: 12px; color: var(--text-muted);
+    }
+    .tool-body pre:last-child { margin-bottom: 0; }
+
+    /* Composer */
+    .composer-wrap { padding: 10px 20px 14px; }
+    .composer {
+      max-width: 760px; margin: 0 auto;
+      background: var(--bg-elev); border: 1px solid var(--border-strong);
+      border-radius: 14px; padding: 10px 12px 8px;
+      display: flex; flex-direction: column; gap: 8px;
+    }
+    .composer textarea {
+      width: 100%; background: transparent; border: none; outline: none; resize: none;
+      color: var(--text); font-family: var(--sans); font-size: 14px; line-height: 1.5;
+      max-height: 180px; min-height: 24px;
+    }
+    .composer-bar { display: flex; align-items: center; gap: 8px; }
+    .pill-input {
+      background: var(--bg-sidebar); border: 1px solid var(--border); color: var(--text-muted);
+      border-radius: 999px; padding: 4px 10px; font-size: 12px; font-family: var(--mono);
+      width: 240px; outline: none;
+    }
+    .pill-input:focus { border-color: var(--accent); color: var(--text); }
+    .send-btn {
+      width: 30px; height: 30px; border-radius: 50%; border: none; cursor: pointer;
+      background: #f2f4f8; color: #111215; font-weight: 700; font-size: 14px;
+      display: inline-flex; align-items: center; justify-content: center;
+    }
+    .send-btn.stop { background: var(--red); color: #111215; }
+    .send-btn:disabled { opacity: 0.4; cursor: default; }
+
+    /* Statusbar (32px) */
+    .statusbar {
+      height: 30px; flex: 0 0 30px; padding: 0 12px;
+      background: var(--bg-sidebar); border-top: 1px solid var(--border);
+      display: flex; align-items: center; gap: 12px; font-size: 11.5px; color: var(--text-dim);
+    }
+
+    /* Slide-over drawer for Memory & Subagent inspector */
+    .drawer {
+      position: fixed; top: 40px; right: 0; bottom: 30px; width: 440px; max-width: 92vw;
+      background: var(--bg-sidebar); border-left: 1px solid var(--border-strong);
+      display: none; flex-direction: column; z-index: 20;
+    }
+    .drawer.open { display: flex; }
+    .drawer-hdr {
+      padding: 12px 14px; border-bottom: 1px solid var(--border);
+      display: flex; align-items: center; justify-content: space-between;
+    }
+    .drawer-body { flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 12px; }
+    .mem-box { display: flex; flex-direction: column; gap: 6px; }
+    .mem-box textarea {
+      width: 100%; min-height: 170px; background: var(--bg); color: var(--text);
+      border: 1px solid var(--border); border-radius: 8px; padding: 8px;
+      font-family: var(--mono); font-size: 12px; resize: vertical;
+    }
+    .bar-track { height: 4px; background: var(--bg-hover); border-radius: 2px; overflow: hidden; }
+    .bar-fill { height: 100%; background: var(--accent); }
+    .btn {
+      background: var(--bg-elev); color: var(--text); border: 1px solid var(--border-strong);
+      border-radius: 7px; padding: 6px 10px; cursor: pointer; font-size: 12.5px;
+    }
+    .btn:hover { background: var(--bg-hover); }
+    .btn.danger { color: var(--red); border-color: rgba(247,118,142,0.4); }
+    .steer-row { display: flex; gap: 6px; padding: 10px 14px; border-top: 1px solid var(--border); }
+    .steer-row input {
+      flex: 1; background: var(--bg); border: 1px solid var(--border-strong); color: var(--text);
+      border-radius: 7px; padding: 6px 10px; outline: none; font-size: 13px;
+    }
+  </style>
+</head>
+<body>
+<div class="app">
+  <div class="titlebar">
+    <button class="icon-btn" id="toggleSidebar" title="Toggle sidebar">☰</button>
+    <div class="tab-pill" id="sessionTitle">New session</div>
+    <div class="spacer"></div>
+    <button class="icon-btn" id="compactBtn" title="Truncate older history (remains searchable)">Compact</button>
+    <button class="icon-btn" id="memoryBtn" title="View/edit persistent memory">Memory</button>
+    <span class="status-dot" id="sseDot" title="Connected"></span>
+  </div>
+
+  <div class="body">
+    <aside class="sidebar" id="sidebar">
+      <div class="sidebar-top">
+        <button class="new-btn" id="newSessionBtn">+ New session</button>
+      </div>
+      <div class="sidebar-scroll">
+        <div class="section-hdr"><span>Sessions</span><span id="sessionCount">0</span></div>
+        <div id="sessionList"></div>
+
+        <div class="section-hdr"><span>Subagents</span><span id="subagentCount">0</span></div>
+        <div id="subagentList"></div>
+      </div>
+      <div class="sidebar-footer">
+        <span>codemode</span>
+        <span id="tokenStat">0 tok</span>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div class="transcript-wrap" id="transcriptWrap">
+        <div class="transcript" id="transcript"></div>
+      </div>
+
+      <div class="composer-wrap">
+        <div class="composer">
+          <textarea id="promptInput" rows="1" placeholder="Message spindle… (Enter to send, Shift+Enter for newline)"></textarea>
+          <div class="composer-bar">
+            <input class="pill-input" id="modelInput" title="provider/model — press Enter to switch" />
+            <div class="spacer"></div>
+            <button class="send-btn" id="sendBtn" title="Send">↑</button>
+          </div>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <div class="statusbar">
+    <span id="statusText">Ready</span>
+    <span class="spacer"></span>
+    <span id="workDirText"></span>
+  </div>
+</div>
+
+<!-- Memory Drawer -->
+<div class="drawer" id="memoryDrawer">
+  <div class="drawer-hdr">
+    <strong>Persistent Memory</strong>
+    <button class="icon-btn" onclick="closeDrawers()">✕</button>
+  </div>
+  <div class="drawer-body">
+    <div class="mem-box">
+      <div style="display:flex;justify-content:space-between;font-size:12px;">
+        <span>MEMORY.md</span><span id="memUsage" style="color:var(--text-dim)"></span>
+      </div>
+      <div class="bar-track"><div class="bar-fill" id="memBar" style="width:0%"></div></div>
+      <textarea id="memText"></textarea>
+      <button class="btn" onclick="saveMemory('memory')">Save MEMORY.md</button>
+    </div>
+    <div class="mem-box">
+      <div style="display:flex;justify-content:space-between;font-size:12px;">
+        <span>USER.md</span><span id="userUsage" style="color:var(--text-dim)"></span>
+      </div>
+      <div class="bar-track"><div class="bar-fill" id="userBar" style="width:0%"></div></div>
+      <textarea id="userText"></textarea>
+      <button class="btn" onclick="saveMemory('user')">Save USER.md</button>
+    </div>
+  </div>
+</div>
+
+<!-- Subagent Inspector Drawer -->
+<div class="drawer" id="subagentDrawer">
+  <div class="drawer-hdr">
+    <div>
+      <strong id="subDrawerName">Subagent</strong>
+      <span id="subDrawerStatus" class="badge" style="margin-left:6px;"></span>
+    </div>
+    <div style="display:flex;gap:6px;">
+      <button class="btn danger" id="subStopBtn">Stop</button>
+      <button class="icon-btn" onclick="closeDrawers()">✕</button>
+    </div>
+  </div>
+  <div class="drawer-body" id="subDrawerTranscript"></div>
+  <div class="steer-row">
+    <input id="steerInput" placeholder="Steer this subagent…" />
+    <button class="btn" id="steerBtn">Steer</button>
+  </div>
+</div>
+
+<script>
+let state = null;
+let streamingText = "";
+let activeTools = [];
+let selectedSubagentId = null;
+
+const $ = (id) => document.getElementById(id);
+
+function escapeHTML(s) {
+  return (s || "").replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+function renderMarkdown(md) {
+  if (!md) return "";
+  const parts = md.split(/(```[\s\S]*?```)/g);
+  return parts.map(part => {
+    if (part.startsWith("```")) {
+      const inner = part.replace(/^```[^\n]*\n?/, "").replace(/```$/, "");
+      return "<pre><code>" + escapeHTML(inner) + "</code></pre>";
+    }
+    let h = escapeHTML(part);
+    h = h.replace(/`([^`\n]+)`/g, "<code>$1</code>");
+    h = h.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
+    h = h.replace(/^### (.+)$/gm, "<h4>$1</h4>");
+    h = h.replace(/^## (.+)$/gm, "<h3>$1</h3>");
+    h = h.replace(/^# (.+)$/gm, "<h2>$1</h2>");
+    return h.split(/\n\n+/).map(p => "<p>" + p.replace(/\n/g, "<br>") + "</p>").join("");
+  }).join("");
+}
+
+function relTime(iso) {
+  if (!iso) return "";
+  const sec = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 1000));
+  if (sec < 60) return "now";
+  if (sec < 3600) return Math.floor(sec / 60) + "m";
+  if (sec < 86400) return Math.floor(sec / 3600) + "h";
+  return Math.floor(sec / 86400) + "d";
+}
+
+async function fetchState() {
+  const res = await fetch("/api/state");
+  state = await res.json();
+  renderAll();
+}
+
+function renderAll() {
+  if (!state) return;
+  $("sessionTitle").textContent = state.session.meta.title || "New session";
+  $("modelInput").value = state.provider + "/" + state.model;
+  $("workDirText").textContent = state.workDir || "";
+  const stats = state.session.stats || {};
+  $("tokenStat").textContent = (stats.estimated_tokens || 0) + " tok";
+  $("statusText").textContent = state.streaming ? "Streaming…" : "Ready";
+  updateSendButton();
+
+  // Sessions list
+  const sessions = state.sessions || [];
+  $("sessionCount").textContent = sessions.length;
+  $("sessionList").innerHTML = sessions.map(s => `
+    <div class="list-item ${s.id === state.session.meta.id ? 'active' : ''}" onclick="selectSession('${s.id}')">
+      <span class="list-title">${escapeHTML(s.title)}</span>
+      <span class="list-meta">${relTime(s.updated_at)}</span>
+    </div>
+  `).join("");
+
+  // Subagents list
+  const subs = state.subagents || [];
+  $("subagentCount").textContent = subs.length;
+  $("subagentList").innerHTML = subs.length === 0
+    ? `<div style="padding:6px 8px;color:var(--text-dim);font-size:12px;">No active subagents</div>`
+    : subs.map(s => `
+      <div class="list-item" onclick="openSubagent('${s.id}')">
+        <span class="dot ${s.status}"></span>
+        <span class="list-title">${escapeHTML(s.name)}</span>
+        <span class="list-meta">t${s.turns}</span>
+      </div>
+    `).join("");
+
+  // Memory drawer data
+  if (state.memory) {
+    const m = state.memory.memory, u = state.memory.user;
+    $("memUsage").textContent = `${m.percent}% (${m.chars}/${m.limit})`;
+    $("memBar").style.width = Math.min(100, m.percent) + "%";
+    $("memText").value = m.raw || "";
+    $("userUsage").textContent = `${u.percent}% (${u.chars}/${u.limit})`;
+    $("userBar").style.width = Math.min(100, u.percent) + "%";
+    $("userText").value = u.raw || "";
+  }
+
+  renderTranscript();
+}
+
+function renderTranscript() {
+  const entries = (state && state.session && state.session.entries) || [];
+  const stats = (state && state.session && state.session.stats) || {};
+  const wrap = $("transcript");
+
+  if (entries.length === 0 && !streamingText && activeTools.length === 0) {
+    wrap.innerHTML = `
+      <div class="empty-state">
+        <div class="empty-wordmark">SPINDLE</div>
+        <div>Codemode-first agent · Steerable background subagents · Searchable compaction</div>
+      </div>`;
+    return;
+  }
+
+  let html = "";
+  if (stats.compacted_before > 0) {
+    html += `<div class="compact-banner">Compacted: messages 0..${stats.compacted_before - 1} are truncated from LLM context (full history remains searchable via <code>history.search</code> / <code>history.get</code>).</div>`;
+  }
+
+  // Pair tool calls with their tool results for compact rendering
+  const toolOutputs = {};
+  for (const e of entries) {
+    if (e.message.role === "tool" && e.message.tool_call_id) {
+      toolOutputs[e.message.tool_call_id] = e.message;
+    }
+  }
+
+  for (const e of entries) {
+    const m = e.message;
+    if (m.role === "tool") continue;
+    if (m.role === "user") {
+      html += `<div class="msg user"><div class="bubble">${escapeHTML(m.content)}</div></div>`;
+    } else if (m.role === "assistant") {
+      let inner = "";
+      if (m.content) inner += `<div class="prose">${renderMarkdown(m.content)}</div>`;
+      if (m.tool_calls && m.tool_calls.length) {
+        for (const tc of m.tool_calls) {
+          let code = "";
+          try { code = JSON.parse(tc.arguments).code || ""; } catch { code = tc.arguments || ""; }
+          const out = toolOutputs[tc.id];
+          const isErr = out && out.is_error;
+          const preview = (code.split("\n")[0] || "codemode").slice(0, 72);
+          inner += `
+            <details class="tool-card ${isErr ? 'error' : ''}">
+              <summary>
+                <span class="badge ${isErr ? 'err' : ''}">${isErr ? 'codemode err' : 'codemode'}</span>
+                <span>${escapeHTML(preview)}</span>
+              </summary>
+              <div class="tool-body">
+                <pre>${escapeHTML(code)}</pre>
+                ${out ? `<pre style="color:${isErr ? 'var(--red)' : 'var(--green)'}">${escapeHTML(out.content)}</pre>` : ""}
+              </div>
+            </details>`;
+        }
+      }
+      if (inner) html += `<div class="msg assistant">${inner}</div>`;
+    }
+  }
+
+  // Live streaming buffer
+  if (streamingText || activeTools.length) {
+    let live = "";
+    if (streamingText) live += `<div class="prose">${renderMarkdown(streamingText)}</div>`;
+    for (const t of activeTools) {
+      const preview = (t.code.split("\n")[0] || "running…").slice(0, 72);
+      live += `
+        <details class="tool-card ${t.isError ? 'error' : ''}" open>
+          <summary>
+            <span class="badge ${t.isError ? 'err' : ''}">${t.done ? (t.isError ? 'codemode err' : 'codemode') : 'running…'}</span>
+            <span>${escapeHTML(preview)}</span>
+          </summary>
+          <div class="tool-body">
+            <pre>${escapeHTML(t.code)}</pre>
+            ${t.output ? `<pre style="color:${t.isError ? 'var(--red)' : 'var(--green)'}">${escapeHTML(t.output)}</pre>` : ""}
+          </div>
+        </details>`;
+    }
+    html += `<div class="msg assistant">${live}</div>`;
+  }
+
+  wrap.innerHTML = html;
+  const scroller = $("transcriptWrap");
+  scroller.scrollTop = scroller.scrollHeight;
+}
+
+function updateSendButton() {
+  const btn = $("sendBtn");
+  if (state && state.streaming) {
+    btn.textContent = "■";
+    btn.classList.add("stop");
+    btn.title = "Stop";
+  } else {
+    btn.textContent = "↑";
+    btn.classList.remove("stop");
+    btn.title = "Send";
+  }
+}
+
+async function sendMessage() {
+  if (state && state.streaming) {
+    await fetch("/api/cancel", { method: "POST" });
+    return;
+  }
+  const input = $("promptInput");
+  const text = input.value.trim();
+  if (!text) return;
+  input.value = "";
+  autoGrow(input);
+  streamingText = "";
+  activeTools = [];
+  state.streaming = true;
+  state.session.entries.push({ index: state.session.entries.length, message: { role: "user", content: text } });
+  renderAll();
+
+  const res = await fetch("/api/chat", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ message: text })
+  });
+  if (!res.ok) {
+    state.streaming = false;
+    await fetchState();
+  }
+}
+
+async function selectSession(id) {
+  await fetch(`/api/sessions/${id}/select`, { method: "POST" });
+  streamingText = "";
+  activeTools = [];
+  await fetchState();
+}
+
+function closeDrawers() {
+  $("memoryDrawer").classList.remove("open");
+  $("subagentDrawer").classList.remove("open");
+  selectedSubagentId = null;
+}
+
+async function saveMemory(target) {
+  const raw = target === "memory" ? $("memText").value : $("userText").value;
+  const res = await fetch(`/api/memory/${target}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ raw })
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    alert(data.error || "Failed to save memory");
+    return;
+  }
+  await fetchState();
+}
+
+async function openSubagent(id) {
+  closeDrawers();
+  selectedSubagentId = id;
+  $("subagentDrawer").classList.add("open");
+  await refreshSubagentDrawer();
+}
+
+async function refreshSubagentDrawer() {
+  if (!selectedSubagentId) return;
+  const sub = (state.subagents || []).find(s => s.id === selectedSubagentId);
+  if (sub) {
+    $("subDrawerName").textContent = sub.name;
+    $("subDrawerStatus").textContent = sub.status;
+  }
+  const res = await fetch(`/api/subagents/${selectedSubagentId}`);
+  if (!res.ok) return;
+  const data = await res.json();
+  const entries = data.entries || [];
+  $("subDrawerTranscript").innerHTML = entries.map(e => {
+    const m = e.message;
+    const role = m.role.toUpperCase();
+    return `<div style="border-bottom:1px solid var(--border);padding-bottom:8px;">
+      <div style="font-size:11px;color:var(--text-dim);margin-bottom:3px;">${role}</div>
+      <div style="white-space:pre-wrap;font-size:12.5px;">${escapeHTML(m.content || (m.tool_calls ? "[codemode]" : ""))}</div>
+    </div>`;
+  }).join("");
+}
+
+function connectSSE() {
+  const es = new EventSource("/api/events");
+  es.addEventListener("ready", () => $("sseDot").classList.remove("offline"));
+  es.onerror = () => $("sseDot").classList.add("offline");
+  es.onmessage = async (msg) => {
+    const ev = JSON.parse(msg.data);
+    switch (ev.type) {
+      case "text_delta":
+        streamingText += ev.text;
+        renderTranscript();
+        break;
+      case "tool_start":
+        activeTools.push({ id: ev.tool_call_id, code: ev.code || "", output: "", done: false, isError: false });
+        renderTranscript();
+        break;
+      case "tool_end": {
+        const t = activeTools.find(x => x.id === ev.tool_call_id);
+        if (t) { t.output = ev.output || ""; t.done = true; t.isError = !!ev.is_error; }
+        renderTranscript();
+        break;
+      }
+      case "turn_done":
+      case "error":
+      case "compacted":
+        streamingText = "";
+        activeTools = [];
+        await fetchState();
+        break;
+      case "subagent_update":
+        await fetchState();
+        if (selectedSubagentId) await refreshSubagentDrawer();
+        break;
+    }
+  };
+}
+
+function autoGrow(el) {
+  el.style.height = "auto";
+  el.style.height = Math.min(180, el.scrollHeight) + "px";
+}
+
+$("toggleSidebar").onclick = () => $("sidebar").classList.toggle("hidden");
+$("newSessionBtn").onclick = async () => {
+  await fetch("/api/sessions", { method: "POST" });
+  streamingText = ""; activeTools = [];
+  await fetchState();
+};
+$("compactBtn").onclick = async () => {
+  await fetch("/api/compact", { method: "POST" });
+  await fetchState();
+};
+$("memoryBtn").onclick = () => {
+  const isOpen = $("memoryDrawer").classList.contains("open");
+  closeDrawers();
+  if (!isOpen) $("memoryDrawer").classList.add("open");
+};
+$("sendBtn").onclick = sendMessage;
+$("promptInput").addEventListener("input", e => autoGrow(e.target));
+$("promptInput").addEventListener("keydown", e => {
+  if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendMessage(); }
+});
+$("modelInput").addEventListener("keydown", async e => {
+  if (e.key === "Enter") {
+    e.preventDefault();
+    const res = await fetch("/api/model", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model: e.target.value })
+    });
+    if (!res.ok) alert("Failed to switch model");
+    await fetchState();
+  }
+});
+$("steerBtn").onclick = async () => {
+  const msg = $("steerInput").value.trim();
+  if (!msg || !selectedSubagentId) return;
+  $("steerInput").value = "";
+  await fetch(`/api/subagents/${selectedSubagentId}/steer`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ message: msg })
+  });
+  await refreshSubagentDrawer();
+};
+$("subStopBtn").onclick = async () => {
+  if (!selectedSubagentId) return;
+  await fetch(`/api/subagents/${selectedSubagentId}/stop`, { method: "POST" });
+  await fetchState();
+  await refreshSubagentDrawer();
+};
+
+fetchState();
+connectSSE();
+</script>
+</body>
+</html>
