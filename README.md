@@ -10,7 +10,7 @@ Minimal Go coding-agent harness inspired by Pi (codemode-only) and Hermes (persi
 - **Hermes-style memory**: persistent `~/.spindle/memories/MEMORY.md` (2200 chars) and `USER.md` (1375 chars) with file locking, frozen session-start prompt snapshots, and `memory.*` codemode API.
 - **Truncation compaction + full history search**: older turns are truncated out of the active LLM context window (aligned to user boundaries with a `[COMPACTION NOTICE]` so the agent knows it may be lacking earlier context), while 100% of the append-only JSONL log remains searchable via `history.search(query)` and `history.get(start, end)`.
 - **Dual LLM providers**: Anthropic Messages API (`ANTHROPIC_API_KEY`) and OpenAI-compatible Chat API (`OPENAI_API_KEY` / `OPENROUTER_API_KEY` / local `OPENAI_BASE_URL`).
-- **CLI + Hermes-style Web GUI**: interactive streaming REPL, one-shot/piped mode (`-p`), and an embedded dark-theme web GUI (`spindle gui`).
+- **CLI + Hermes-style Desktop App**: interactive streaming REPL, one-shot/piped mode (`-p`), and a native GTK3/WebKitGTK desktop app (`spindle gui`, or `--web` for browser mode).
 
 ## Usage
 
@@ -26,8 +26,11 @@ go build -o spindle ./cmd/spindle
 # One-shot / piped
 ./spindle -p "summarize the Go packages in this repo"
 
-# Hermes-style dark web GUI (default http://127.0.0.1:8420)
-./spindle gui --open
+# Native desktop app (GTK3 + WebKitGTK)
+./spindle gui
+
+# Or headless HTTP server mode
+./spindle gui --web --open
 ```
 
 Config file (optional): `~/.spindle/config.json` (or set `SPINDLE_HOME`).

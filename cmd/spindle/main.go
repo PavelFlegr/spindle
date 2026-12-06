@@ -28,7 +28,7 @@ func main() {
 
 func run(args []string) error {
 	guiMode := false
-	if len(args) > 0 && args[0] == "gui" {
+	if len(args) > 0 && (args[0] == "gui" || args[0] == "desktop") {
 		guiMode = true
 		args = args[1:]
 	}
@@ -40,8 +40,9 @@ func run(args []string) error {
 	baseURLFlag := fs.String("base-url", "", "Custom API base URL")
 	workDirFlag := fs.String("workdir", "", "Working directory for codemode tools")
 	resumeFlag := fs.String("resume", "", "Resume an existing session by ID")
-	addrFlag := fs.String("addr", "127.0.0.1:8420", "Listen address for `spindle gui`")
-	openFlag := fs.Bool("open", false, "Open the GUI URL in the default browser")
+	webFlag := fs.Bool("web", false, "Serve the GUI over HTTP instead of opening a native desktop window")
+	addrFlag := fs.String("addr", "127.0.0.1:8420", "Listen address for `spindle gui --web`")
+	openFlag := fs.Bool("open", false, "Open the GUI URL in the default browser (with --web)")
 
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -96,10 +97,13 @@ func run(args []string) error {
 
 	if guiMode {
 		srv := gui.NewServer(ag, sessStore)
-		if *openFlag {
-			openBrowser("http://" + *addrFlag)
+		if *webFlag {
+			if *openFlag {
+				openBrowser("http://" + *addrFlag)
+			}
+			return srv.ListenAndServe(*addrFlag)
 		}
-		return srv.ListenAndServe(*addrFlag)
+		return srv.RunDesktop()
 	}
 
 	prompt := strings.TrimSpace(*promptFlag)
