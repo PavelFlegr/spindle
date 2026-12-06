@@ -158,6 +158,30 @@ func (a *Agent) SetModel(spec string) error {
 	return nil
 }
 
+// UpdateConfig applies new settings live (provider, model, keys, compaction, workdir, MCP servers).
+func (a *Agent) UpdateConfig(next config.Config) error {
+	next.ResolveDefaults()
+	prov, err := llm.NewProvider(next)
+	if err != nil {
+		return err
+	}
+
+	a.mu.Lock()
+	oldMCP := a.mcpMgr
+	a.cfg = next
+	a.provider = prov
+	a.mcpMgr = mcp.NewManager(next.MCPServers)
+	if a.sess != nil {
+		_ = a.sess.SetModel(next.Provider, next.Model)
+	}
+	a.mu.Unlock()
+
+	if oldMCP != nil {
+		oldMCP.Close()
+	}
+	return nil
+}
+
 // QueueSteering enqueues a steering message to be injected at the next step boundary.
 func (a *Agent) QueueSteering(msg string) {
 	a.steerMu.Lock()

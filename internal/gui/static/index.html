@@ -167,13 +167,66 @@
       color: var(--text); font-family: var(--sans); font-size: 14px; line-height: 1.5;
       max-height: 180px; min-height: 24px;
     }
-    .composer-bar { display: flex; align-items: center; gap: 8px; }
-    .pill-input {
-      background: var(--bg-sidebar); border: 1px solid var(--border); color: var(--text-muted);
-      border-radius: 999px; padding: 4px 10px; font-size: 12px; font-family: var(--mono);
-      width: 240px; outline: none;
+    .composer-bar { display: flex; align-items: center; gap: 8px; position: relative; }
+    .model-pill {
+      background: var(--bg-sidebar); border: 1px solid var(--border); color: var(--text);
+      border-radius: 999px; padding: 4px 11px; font-size: 12.5px; cursor: pointer;
+      display: inline-flex; align-items: center; gap: 6px; max-width: 300px;
     }
-    .pill-input:focus { border-color: var(--accent); color: var(--text); }
+    .model-pill:hover { background: var(--bg-hover); border-color: var(--border-strong); }
+    .model-pill .chev { color: var(--text-dim); font-size: 10px; }
+    .model-popover {
+      position: absolute; left: 0; bottom: 42px; width: 340px; max-height: 400px;
+      background: var(--bg-sidebar); border: 1px solid var(--border-strong);
+      border-radius: 12px; box-shadow: 0 12px 32px rgba(0,0,0,0.55);
+      display: none; flex-direction: column; overflow: hidden; z-index: 30;
+    }
+    .model-popover.open { display: flex; }
+    .model-search {
+      padding: 8px 10px; border-bottom: 1px solid var(--border);
+    }
+    .model-search input {
+      width: 100%; background: var(--bg); border: 1px solid var(--border); color: var(--text);
+      border-radius: 7px; padding: 6px 9px; font-size: 12.5px; outline: none;
+    }
+    .model-search input:focus { border-color: var(--accent); }
+    .model-list { flex: 1; overflow-y: auto; padding: 6px; }
+    .model-group-hdr {
+      display: flex; justify-content: space-between; align-items: center;
+      font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.06em;
+      color: var(--text-dim); padding: 8px 8px 3px;
+    }
+    .key-tag { font-size: 10px; padding: 1px 5px; border-radius: 4px; background: rgba(115,218,202,0.12); color: var(--green); }
+    .key-tag.missing { background: rgba(255,255,255,0.06); color: var(--text-dim); }
+    .model-opt {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 6px 8px; border-radius: 7px; cursor: pointer; font-size: 12.5px; color: var(--text-muted);
+    }
+    .model-opt:hover { background: var(--bg-hover); color: var(--text); }
+    .model-opt.active { background: var(--bg-elev); color: var(--text); }
+    .model-opt .mid { font-family: var(--mono); font-size: 11px; color: var(--text-dim); }
+    .model-popover-footer {
+      padding: 7px 10px; border-top: 1px solid var(--border);
+      display: flex; justify-content: space-between; align-items: center;
+      font-size: 11.5px; color: var(--text-dim);
+    }
+    .field { display: flex; flex-direction: column; gap: 4px; }
+    .field label {
+      font-size: 11.5px; color: var(--text-muted);
+      display: flex; justify-content: space-between; align-items: center;
+    }
+    .field input, .field select, .field textarea {
+      width: 100%; background: var(--bg); color: var(--text);
+      border: 1px solid var(--border); border-radius: 7px; padding: 6px 9px;
+      font-size: 12.5px; outline: none; font-family: var(--sans);
+    }
+    .field textarea { font-family: var(--mono); font-size: 11.5px; min-height: 110px; resize: vertical; }
+    .field input:focus, .field select:focus, .field textarea:focus { border-color: var(--accent); }
+    .field-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .settings-section {
+      font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em;
+      color: var(--text-dim); margin-top: 6px; padding-bottom: 4px; border-bottom: 1px solid var(--border);
+    }
     .send-btn {
       width: 30px; height: 30px; border-radius: 50%; border: none; cursor: pointer;
       background: #f2f4f8; color: #111215; font-weight: 700; font-size: 14px;
@@ -230,6 +283,7 @@
     <div class="spacer"></div>
     <button class="icon-btn" id="compactBtn" title="Truncate older history (remains searchable)">Compact</button>
     <button class="icon-btn" id="memoryBtn" title="View/edit persistent memory">Memory</button>
+    <button class="icon-btn" id="settingsBtn" title="Settings (Ctrl+,)">⚙ Settings</button>
     <span class="status-dot" id="sseDot" title="Connected"></span>
   </div>
 
@@ -260,7 +314,20 @@
         <div class="composer">
           <textarea id="promptInput" rows="1" placeholder="Message spindle… (Enter to send, Shift+Enter for newline)"></textarea>
           <div class="composer-bar">
-            <input class="pill-input" id="modelInput" title="provider/model — press Enter to switch" />
+            <button class="model-pill" id="modelPillBtn" type="button" title="Switch model">
+              <span id="modelPillLabel">Select model</span>
+              <span class="chev">⌄</span>
+            </button>
+            <div class="model-popover" id="modelPopover">
+              <div class="model-search">
+                <input id="modelSearchInput" placeholder="Search or type provider/model + Enter…" />
+              </div>
+              <div class="model-list" id="modelList"></div>
+              <div class="model-popover-footer">
+                <span>Enter any custom ID</span>
+                <button class="icon-btn" style="padding:2px 6px;font-size:11.5px;" onclick="closeModelPopover(); openSettings();">API Keys ⚙</button>
+              </div>
+            </div>
             <div class="spacer"></div>
             <button class="send-btn" id="sendBtn" title="Send">↑</button>
           </div>
@@ -302,6 +369,87 @@
   </div>
 </div>
 
+<!-- Settings Drawer -->
+<div class="drawer" id="settingsDrawer">
+  <div class="drawer-hdr">
+    <strong>Settings</strong>
+    <button class="icon-btn" onclick="closeDrawers()">✕</button>
+  </div>
+  <div class="drawer-body">
+    <div class="settings-section">Active Model & Workspace</div>
+    <div class="field-grid">
+      <div class="field">
+        <label>Provider</label>
+        <select id="cfgProvider">
+          <option value="anthropic">Anthropic</option>
+          <option value="openai">OpenAI / Compatible</option>
+          <option value="openrouter">OpenRouter</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>Model ID</label>
+        <input id="cfgModel" placeholder="claude-sonnet-4-20250514" />
+      </div>
+    </div>
+    <div class="field">
+      <label>Working Directory</label>
+      <input id="cfgWorkDir" />
+    </div>
+
+    <div class="settings-section">API Keys & Endpoints</div>
+    <div class="field">
+      <label><span>Anthropic API Key</span><span id="cfgAnthBadge" class="key-tag missing">not set</span></label>
+      <input id="cfgAnthKey" type="password" placeholder="sk-ant-... (leave blank to keep current)" />
+    </div>
+    <div class="field">
+      <label>Anthropic Base URL (optional)</label>
+      <input id="cfgAnthURL" placeholder="https://api.anthropic.com" />
+    </div>
+    <div class="field">
+      <label><span>OpenAI API Key</span><span id="cfgOpenAIBadge" class="key-tag missing">not set</span></label>
+      <input id="cfgOpenAIKey" type="password" placeholder="sk-... (leave blank to keep current)" />
+    </div>
+    <div class="field">
+      <label>OpenAI / Local Base URL (optional)</label>
+      <input id="cfgOpenAIURL" placeholder="https://api.openai.com/v1 or http://127.0.0.1:8080/v1" />
+    </div>
+    <div class="field">
+      <label><span>OpenRouter API Key</span><span id="cfgORBadge" class="key-tag missing">not set</span></label>
+      <input id="cfgORKey" type="password" placeholder="sk-or-... (leave blank to keep current)" />
+    </div>
+
+    <div class="settings-section">Context & Compaction</div>
+    <div class="field-grid">
+      <div class="field">
+        <label>Context Limit (tokens)</label>
+        <input id="cfgContextLimit" type="number" />
+      </div>
+      <div class="field">
+        <label>Keep Recent Messages</label>
+        <input id="cfgKeepRecent" type="number" />
+      </div>
+      <div class="field">
+        <label>Max Output Tokens</label>
+        <input id="cfgMaxTokens" type="number" />
+      </div>
+      <div class="field">
+        <label>Max Steps / Turn</label>
+        <input id="cfgMaxSteps" type="number" />
+      </div>
+    </div>
+
+    <div class="settings-section">MCP Servers (JSON)</div>
+    <div class="field">
+      <textarea id="cfgMCP" placeholder='{"my-server": {"command": "npx", "args": ["-y", "..."]}}'></textarea>
+    </div>
+
+    <div style="display:flex;align-items:center;gap:10px;margin-top:4px;">
+      <button class="btn" id="saveSettingsBtn">Save Settings</button>
+      <span id="settingsMsg" style="font-size:12px;color:var(--green);"></span>
+    </div>
+  </div>
+</div>
+
 <!-- Subagent Inspector Drawer -->
 <div class="drawer" id="subagentDrawer">
   <div class="drawer-hdr">
@@ -323,6 +471,7 @@
 
 <script>
 let state = null;
+let cfgState = null;
 let streamingText = "";
 let activeTools = [];
 let selectedSubagentId = null;
@@ -361,15 +510,24 @@ function relTime(iso) {
 }
 
 async function fetchState() {
-  const res = await fetch("/api/state");
-  state = await res.json();
+  const [stRes, cfgRes] = await Promise.all([fetch("/api/state"), fetch("/api/config")]);
+  state = await stRes.json();
+  cfgState = await cfgRes.json();
   renderAll();
+}
+
+function modelLabelFor(provider, modelId) {
+  if (cfgState && cfgState.catalog) {
+    const found = cfgState.catalog.find(m => m.provider === provider && m.id === modelId);
+    if (found) return found.label;
+  }
+  return modelId || "Select model";
 }
 
 function renderAll() {
   if (!state) return;
   $("sessionTitle").textContent = state.session.meta.title || "New session";
-  $("modelInput").value = state.provider + "/" + state.model;
+  $("modelPillLabel").textContent = modelLabelFor(state.provider, state.model);
   $("workDirText").textContent = state.workDir || "";
   const stats = state.session.stats || {};
   $("tokenStat").textContent = (stats.estimated_tokens || 0) + " tok";
@@ -548,7 +706,140 @@ async function selectSession(id) {
 function closeDrawers() {
   $("memoryDrawer").classList.remove("open");
   $("subagentDrawer").classList.remove("open");
+  $("settingsDrawer").classList.remove("open");
   selectedSubagentId = null;
+}
+
+function closeModelPopover() {
+  $("modelPopover").classList.remove("open");
+}
+
+function renderModelList(filterText) {
+  const q = (filterText || "").trim().toLowerCase();
+  const catalog = (cfgState && cfgState.catalog) || [];
+  const groups = [
+    { key: "anthropic", name: "Anthropic", hasKey: cfgState && cfgState.has_anthropic_key },
+    { key: "openai", name: "OpenAI", hasKey: cfgState && cfgState.has_openai_key },
+    { key: "openrouter", name: "OpenRouter", hasKey: cfgState && cfgState.has_openrouter_key }
+  ];
+
+  let html = "";
+  for (const g of groups) {
+    const items = catalog.filter(m => m.provider === g.key && (!q || m.label.toLowerCase().includes(q) || m.id.toLowerCase().includes(q) || g.key.includes(q)));
+    if (items.length === 0) continue;
+    html += `<div class="model-group-hdr"><span>${g.name}</span><span class="key-tag ${g.hasKey ? '' : 'missing'}">${g.hasKey ? 'key ok' : 'no key'}</span></div>`;
+    for (const m of items) {
+      const active = state && state.provider === m.provider && state.model === m.id;
+      html += `<div class="model-opt ${active ? 'active' : ''}" onclick="pickModel('${m.provider}', '${m.id}')">
+        <div><div>${escapeHTML(m.label)}</div><div class="mid">${escapeHTML(m.id)}</div></div>
+        <span>${active ? '✓' : ''}</span>
+      </div>`;
+    }
+  }
+  if (q) {
+    html += `<div class="model-opt" onclick="pickModel('', '${escapeHTML(filterText.trim())}')">
+      <div><div>Use custom model</div><div class="mid">${escapeHTML(filterText.trim())}</div></div>
+      <span>↵</span>
+    </div>`;
+  }
+  $("modelList").innerHTML = html || `<div style="padding:10px;color:var(--text-dim);font-size:12px;">No matching models</div>`;
+}
+
+async function pickModel(provider, modelId) {
+  closeModelPopover();
+  const res = await fetch("/api/model", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ provider, model: modelId })
+  });
+  if (!res.ok) {
+    const d = await res.json().catch(() => ({}));
+    alert(d.error || "Failed to switch model");
+  }
+  await fetchState();
+}
+
+function populateSettingsForm() {
+  if (!cfgState) return;
+  $("cfgProvider").value = cfgState.provider || "openai";
+  $("cfgModel").value = cfgState.model || "";
+  $("cfgWorkDir").value = cfgState.work_dir || "";
+  $("cfgAnthKey").value = "";
+  $("cfgAnthURL").value = cfgState.anthropic_base_url || "";
+  $("cfgOpenAIKey").value = "";
+  $("cfgOpenAIURL").value = cfgState.openai_base_url || "";
+  $("cfgORKey").value = "";
+  $("cfgContextLimit").value = cfgState.context_limit || 128000;
+  $("cfgKeepRecent").value = cfgState.keep_recent_messages || 16;
+  $("cfgMaxTokens").value = cfgState.max_tokens || 8192;
+  $("cfgMaxSteps").value = cfgState.max_steps_per_turn || 40;
+  $("cfgMCP").value = cfgState.mcp_servers && Object.keys(cfgState.mcp_servers).length
+    ? JSON.stringify(cfgState.mcp_servers, null, 2)
+    : "{}";
+
+  const setBadge = (id, ok) => {
+    const el = $(id);
+    el.textContent = ok ? "configured" : "not set";
+    el.className = "key-tag" + (ok ? "" : " missing");
+  };
+  setBadge("cfgAnthBadge", cfgState.has_anthropic_key);
+  setBadge("cfgOpenAIBadge", cfgState.has_openai_key);
+  setBadge("cfgORBadge", cfgState.has_openrouter_key);
+  $("settingsMsg").textContent = "";
+}
+
+function openSettings() {
+  const isOpen = $("settingsDrawer").classList.contains("open");
+  closeDrawers();
+  if (!isOpen) {
+    populateSettingsForm();
+    $("settingsDrawer").classList.add("open");
+  }
+}
+
+async function saveSettings() {
+  let mcpServers = {};
+  const mcpRaw = $("cfgMCP").value.trim();
+  if (mcpRaw) {
+    try {
+      mcpServers = JSON.parse(mcpRaw);
+    } catch (e) {
+      $("settingsMsg").style.color = "var(--red)";
+      $("settingsMsg").textContent = "Invalid MCP JSON: " + e.message;
+      return;
+    }
+  }
+  const payload = {
+    provider: $("cfgProvider").value,
+    model: $("cfgModel").value.trim(),
+    work_dir: $("cfgWorkDir").value.trim(),
+    anthropic_base_url: $("cfgAnthURL").value.trim(),
+    openai_base_url: $("cfgOpenAIURL").value.trim(),
+    context_limit: parseInt($("cfgContextLimit").value, 10) || 128000,
+    keep_recent_messages: parseInt($("cfgKeepRecent").value, 10) || 16,
+    max_tokens: parseInt($("cfgMaxTokens").value, 10) || 8192,
+    max_steps_per_turn: parseInt($("cfgMaxSteps").value, 10) || 40,
+    mcp_servers: mcpServers
+  };
+  if ($("cfgAnthKey").value.trim()) payload.anthropic_api_key = $("cfgAnthKey").value.trim();
+  if ($("cfgOpenAIKey").value.trim()) payload.openai_api_key = $("cfgOpenAIKey").value.trim();
+  if ($("cfgORKey").value.trim()) payload.openrouter_api_key = $("cfgORKey").value.trim();
+
+  const res = await fetch("/api/config", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload)
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    $("settingsMsg").style.color = "var(--red)";
+    $("settingsMsg").textContent = data.error || "Save failed";
+    return;
+  }
+  await fetchState();
+  populateSettingsForm();
+  $("settingsMsg").style.color = "var(--green)";
+  $("settingsMsg").textContent = "Saved to ~/.spindle/config.json";
 }
 
 async function saveMemory(target) {
@@ -650,21 +941,47 @@ $("memoryBtn").onclick = () => {
   closeDrawers();
   if (!isOpen) $("memoryDrawer").classList.add("open");
 };
+$("settingsBtn").onclick = openSettings;
+$("saveSettingsBtn").onclick = saveSettings;
 $("sendBtn").onclick = sendMessage;
 $("promptInput").addEventListener("input", e => autoGrow(e.target));
 $("promptInput").addEventListener("keydown", e => {
   if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendMessage(); }
 });
-$("modelInput").addEventListener("keydown", async e => {
+$("modelPillBtn").onclick = (e) => {
+  e.stopPropagation();
+  const pop = $("modelPopover");
+  if (pop.classList.contains("open")) {
+    closeModelPopover();
+  } else {
+    $("modelSearchInput").value = "";
+    renderModelList("");
+    pop.classList.add("open");
+    $("modelSearchInput").focus();
+  }
+};
+$("modelSearchInput").addEventListener("input", e => renderModelList(e.target.value));
+$("modelSearchInput").addEventListener("keydown", e => {
   if (e.key === "Enter") {
     e.preventDefault();
-    const res = await fetch("/api/model", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ model: e.target.value })
-    });
-    if (!res.ok) alert("Failed to switch model");
-    await fetchState();
+    const val = e.target.value.trim();
+    if (val) pickModel("", val);
+  } else if (e.key === "Escape") {
+    closeModelPopover();
+  }
+});
+document.addEventListener("click", (e) => {
+  const pop = $("modelPopover");
+  if (pop.classList.contains("open") && !pop.contains(e.target) && e.target !== $("modelPillBtn")) {
+    closeModelPopover();
+  }
+});
+document.addEventListener("keydown", (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key === ",") {
+    e.preventDefault();
+    openSettings();
+  } else if (e.key === "Escape") {
+    closeModelPopover();
   }
 });
 $("steerBtn").onclick = async () => {

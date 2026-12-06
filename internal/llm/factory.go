@@ -8,12 +8,13 @@ import (
 
 // NewProvider constructs the configured LLM provider.
 func NewProvider(cfg config.Config) (Provider, error) {
-	switch cfg.Provider {
+	protocol, baseURL, apiKey := cfg.EffectiveCredentials()
+	switch protocol {
 	case "anthropic":
-		return NewAnthropicClient(cfg.BaseURL, cfg.APIKey), nil
+		return NewAnthropicClient(baseURL, apiKey), nil
 	case "openai":
-		return NewOpenAIClient(cfg.BaseURL, cfg.APIKey), nil
+		return NewOpenAIClient(baseURL, apiKey), nil
 	default:
-		return nil, fmt.Errorf("unsupported provider %q (expected anthropic or openai)", cfg.Provider)
+		return nil, fmt.Errorf("unsupported provider %q (expected anthropic, openai, or openrouter)", cfg.Provider)
 	}
 }
