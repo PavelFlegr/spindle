@@ -551,8 +551,11 @@ function renderAll() {
   $("sessionTitle").textContent = state.session.meta.title || "New session";
   $("modelPillLabel").textContent = modelLabelFor(state.provider, state.model);
   $("workDirText").textContent = state.workDir || "";
-  const stats = state.session.stats || {};
-  $("tokenStat").textContent = (stats.estimated_tokens || 0) + " tok";
+  const curCtx = state.context_tokens || 0;
+  const maxCtx = state.context_limit || 128000;
+  const pct = maxCtx > 0 ? Math.min(100, Math.round((curCtx / maxCtx) * 100)) : 0;
+  const fmtK = (n) => n >= 1000 ? (n / 1000).toFixed(1) + "k" : String(n);
+  $("tokenStat").textContent = `${fmtK(curCtx)} / ${fmtK(maxCtx)} (${pct}%)`;
   $("statusText").textContent = state.streaming ? "Streaming…" : "Ready";
   updateSendButton();
 

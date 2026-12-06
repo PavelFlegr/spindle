@@ -145,3 +145,57 @@ func TestMainAgentSpawnsAndSteersBackgroundSubagent(t *testing.T) {
 		t.Fatalf("expected byte-identical system prompt between main agent and forked subagent for prompt caching")
 	}
 }
+
+func TestAutoCompactionBasedOnContextUsage(t *testing.T) {
+	mem, _ := memory.NewStore(t.TempDir())
+	sessStore, _ := session.NewStore(t.TempDir())
+	cfg := config.Config{
+		WorkDir:            t.TempDir(),
+		Provider:           "mock",
+		Model:              "test-model-v1",
+		ContextLimit:       10000, // auto-compact triggers at 80% (8000 tokens)
+		KeepRecentMessages: 4,
+		MaxStepsPerTurn:    10,
+	}
+	sess, _ := sessStore.Create(cfg.Provider, cfg.Model, "", "", "")
+
+	// Seed several earlier turns.
+	for i := 0; i < 6; i++ {
+		_, _ = sess.Append(llm.Message{Role: llm.RoleUser, Content: strings.Repeat("earlier context ", 80)})
+		_, _ = sess.Append(llm.Message{Role: llm.RoleAssistant, Content: strings.Repeat("earlier reply ", 80)})
+	}
+	// Simulate provider reporting 8500 prompt tokens (>= 80% of 10000 max context).
+	sess.RecordPromptTokens(8500)
+
+	var sawCompactionNotice bool
+	prov := &scriptProvider{
+		handler: func(req llm.Request) llm.Response {
+			if len(req.Messages) > 0 && strings.Contains(req.Messages[0].Content, "COMPACTION NOTICE") {
+				sawCompactionNotice = true
+			}
+			return llm.Response{
+				Message: llm.Message{Role: llm.RoleAssistant, Content: "ok"},
+				Usage:   llm.Usage{InputTokens: 3200, OutputTokens: 10},
+			}
+		},
+	}
+
+	ag := New(cfg, prov, sessStore, sess, mem)
+	defer ag.Close()
+
+	var compactedEvent bool
+	_, err := ag.Send(context.Background(), "next question", func(ev Event) {
+		if ev.Type == EventCompacted && ev.Archived > 0 {
+			compactedEvent = true
+		}
+	})
+	if err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	if !compactedEvent {
+		t.Fatalf("expected automatic compaction event when current context (8500) >= 80%% of max context (10000)")
+	}
+	if !sawCompactionNotice {
+		t.Fatalf("expected [COMPACTION NOTICE] in messages after automatic compaction")
+	}
+}

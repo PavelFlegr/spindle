@@ -53,6 +53,7 @@ type Stats struct {
 	CompactedBefore  int `json:"compacted_before"`
 	ActiveMessages   int `json:"active_messages"`
 	EstimatedTokens  int `json:"estimated_tokens"`
+	LastPromptTokens int `json:"last_prompt_tokens,omitempty"`
 }
 
 type record struct {
@@ -65,10 +66,12 @@ type record struct {
 
 // Session holds the full append-only transcript and the active truncation boundary.
 type Session struct {
-	mu      sync.RWMutex
-	path    string
-	meta    Meta
-	entries []Entry
+	mu                     sync.RWMutex
+	path                   string
+	meta                   Meta
+	entries                []Entry
+	lastPromptTokens       int
+	lastPromptMessageCount int
 }
 
 // Store manages sessions on disk under ~/.harness/sessions/.
@@ -375,6 +378,122 @@ func (s *Session) ActiveMessages() []llm.Message {
 	return out
 }
 
+// RecordPromptTokens records the actual prompt token count reported by the LLM provider
+// (including cache read/write tokens) so auto-compaction tracks real current context size.
+func (s *Session) RecordPromptTokens(totalPromptTokens int) {
+	if totalPromptTokens <= 0 {
+		return
+	}
+	s.mu.Lock()
+	s.lastPromptTokens = totalPromptTokens
+	s.lastPromptMessageCount = len(s.entries)
+	s.mu.Unlock()
+}
+
+// CurrentContextTokens returns the best available current context token count:
+// provider-reported prompt tokens plus estimated tokens for any messages added since,
+// falling back to baseOverheadTokens + active message estimate when no usage is recorded yet.
+func (s *Session) CurrentContextTokens(baseOverheadTokens int) int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	start := s.meta.CompactedBefore
+	if start > len(s.entries) {
+		start = len(s.entries)
+	}
+	if s.lastPromptTokens > 0 && s.lastPromptMessageCount >= start && s.lastPromptMessageCount <= len(s.entries) {
+		deltaChars := 0
+		for i := s.lastPromptMessageCount; i < len(s.entries); i++ {
+			deltaChars += messageChars(s.entries[i].Message)
+		}
+		return s.lastPromptTokens + deltaChars/4
+	}
+	chars := 0
+	for i := start; i < len(s.entries); i++ {
+		chars += messageChars(s.entries[i].Message)
+	}
+	return baseOverheadTokens + chars/4
+}
+
+// CompactToTarget truncates older messages (aligned to user-message boundaries) until
+// estimated active tokens fit within targetTokens while keeping at least minKeep messages.
+func (s *Session) CompactToTarget(targetTokens, minKeep int) (int, int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if minKeep < 2 {
+		minKeep = 2
+	}
+	total := len(s.entries)
+	if total <= minKeep {
+		return s.meta.CompactedBefore, 0, nil
+	}
+
+	// Walk backwards from the end accumulating token size to find the earliest cut
+	// that brings active tokens under targetTokens while keeping at least minKeep messages.
+	accChars := 0
+	maxChars := targetTokens * 4
+	cut := total - minKeep
+	for i := total - 1; i >= s.meta.CompactedBefore; i-- {
+		accChars += messageChars(s.entries[i].Message)
+		kept := total - i
+		if kept >= minKeep && maxChars > 0 && accChars >= maxChars {
+			cut = i + 1
+			break
+		}
+	}
+	if cut > total-minKeep {
+		cut = total - minKeep
+	}
+	if cut <= s.meta.CompactedBefore {
+		return s.meta.CompactedBefore, 0, nil
+	}
+
+	aligned := s.alignUserBoundaryLocked(cut)
+	if aligned <= s.meta.CompactedBefore {
+		return s.meta.CompactedBefore, 0, nil
+	}
+
+	newlyArchived := aligned - s.meta.CompactedBefore
+	s.meta.CompactedBefore = aligned
+	// Reset cached provider prompt tokens so CurrentContextTokens recalculates on the compacted window.
+	s.lastPromptTokens = 0
+	s.lastPromptMessageCount = 0
+	now := time.Now().UTC()
+	s.meta.UpdatedAt = now
+	if err := s.appendRecord(record{
+		Type:            "compact",
+		CompactedBefore: aligned,
+		Timestamp:       now,
+	}); err != nil {
+		return s.meta.CompactedBefore, 0, err
+	}
+	return aligned, newlyArchived, nil
+}
+
+func (s *Session) alignUserBoundaryLocked(candidate int) int {
+	total := len(s.entries)
+	for i := candidate; i < total; i++ {
+		if s.entries[i].Message.Role == llm.RoleUser {
+			return i
+		}
+	}
+	for i := candidate; i > s.meta.CompactedBefore; i-- {
+		if s.entries[i].Message.Role == llm.RoleUser {
+			return i
+		}
+	}
+	return -1
+}
+
+func messageChars(m llm.Message) int {
+	n := len(m.Content)
+	for _, tc := range m.ToolCalls {
+		n += len(tc.Name) + len(tc.Arguments)
+	}
+	return n
+}
+
 // Compact truncates older messages from the active context window while preserving
 // the complete transcript on disk for tool-based search.
 // Returns the new compactedBefore index and how many messages were newly archived.
@@ -395,28 +514,15 @@ func (s *Session) Compact(keepRecent int) (int, int, error) {
 		return s.meta.CompactedBefore, 0, nil
 	}
 
-	// Never cut right before a tool result or mid-tool-exchange; align to a user message boundary.
-	aligned := -1
-	for i := candidate; i < total; i++ {
-		if s.entries[i].Message.Role == llm.RoleUser {
-			aligned = i
-			break
-		}
-	}
-	if aligned == -1 {
-		for i := candidate; i > s.meta.CompactedBefore; i-- {
-			if s.entries[i].Message.Role == llm.RoleUser {
-				aligned = i
-				break
-			}
-		}
-	}
+	aligned := s.alignUserBoundaryLocked(candidate)
 	if aligned <= s.meta.CompactedBefore {
 		return s.meta.CompactedBefore, 0, nil
 	}
 
 	newlyArchived := aligned - s.meta.CompactedBefore
 	s.meta.CompactedBefore = aligned
+	s.lastPromptTokens = 0
+	s.lastPromptMessageCount = 0
 	now := time.Now().UTC()
 	s.meta.UpdatedAt = now
 	if err := s.appendRecord(record{
@@ -440,17 +546,14 @@ func (s *Session) Stats() Stats {
 	}
 	chars := 0
 	for i := start; i < len(s.entries); i++ {
-		m := s.entries[i].Message
-		chars += len(m.Content)
-		for _, tc := range m.ToolCalls {
-			chars += len(tc.Name) + len(tc.Arguments)
-		}
+		chars += messageChars(s.entries[i].Message)
 	}
 	return Stats{
-		TotalMessages:   len(s.entries),
-		CompactedBefore: start,
-		ActiveMessages:  len(s.entries) - start,
-		EstimatedTokens: chars / 4,
+		TotalMessages:    len(s.entries),
+		CompactedBefore:  start,
+		ActiveMessages:   len(s.entries) - start,
+		EstimatedTokens:  chars / 4,
+		LastPromptTokens: s.lastPromptTokens,
 	}
 }
 

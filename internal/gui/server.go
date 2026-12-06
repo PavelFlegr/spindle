@@ -112,11 +112,15 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 	streaming := s.streaming
 	s.turnMu.Unlock()
 
+	curCtx, maxCtx := s.agent.ContextUsage()
+
 	writeJSON(w, http.StatusOK, map[string]any{
-		"provider":  cfg.Provider,
-		"model":     cfg.Model,
-		"workDir":   cfg.WorkDir,
-		"streaming": streaming,
+		"provider":       cfg.Provider,
+		"model":          cfg.Model,
+		"workDir":        cfg.WorkDir,
+		"streaming":      streaming,
+		"context_tokens": curCtx,
+		"context_limit":  maxCtx,
 		"session": map[string]any{
 			"meta":    sess.Meta(),
 			"stats":   sess.Stats(),

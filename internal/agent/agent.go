@@ -217,6 +217,18 @@ func (a *Agent) drainNotices() []string {
 	return out
 }
 
+// ContextUsage returns (currentContextTokens, maxContextTokens) for the active session.
+func (a *Agent) ContextUsage() (int, int) {
+	a.mu.Lock()
+	sess := a.sess
+	maxCtx := a.cfg.ContextLimit
+	sysOverhead := (len(a.buildSystemPrompt()) + len(codemode.ToolSpec(true).Description)) / 4
+	a.mu.Unlock()
+	if sess == nil {
+		return 0, maxCtx
+	}
+	return sess.CurrentContextTokens(sysOverhead), maxCtx
+}
 // Compact manually triggers truncation-based compaction on the active session.
 func (a *Agent) Compact() (int, int, error) {
 	a.mu.Lock()
@@ -294,6 +306,7 @@ func (a *Agent) runLoop(ctx context.Context, emit func(Event)) (string, error) {
 	// so forked subagents share the parent's prompt cache prefix.
 	tools := []llm.ToolSpec{codemode.ToolSpec(true)}
 	systemPrompt := a.buildSystemPrompt()
+	baseOverheadTokens := (len(systemPrompt) + len(tools[0].Description)) / 4
 
 	var lastAssistantText string
 	var totalUsage llm.Usage
@@ -303,16 +316,27 @@ func (a *Agent) runLoop(ctx context.Context, emit func(Event)) (string, error) {
 			return lastAssistantText, err
 		}
 
-		// Auto-compact via truncation when active window approaches context limit.
-		stats := sess.Stats()
-		threshold := (cfg.ContextLimit * 3) / 4
-		if threshold > 0 && stats.EstimatedTokens >= threshold {
-			if compactedBefore, archived, err := sess.Compact(cfg.KeepRecentMessages); err == nil && archived > 0 {
-				emit(Event{
-					Type:      EventCompacted,
-					Archived:  archived,
-					Compacted: compactedBefore,
-				})
+		// Automatic compaction based on current context vs max context:
+		// trigger at 80% of ContextLimit and compact down to ~50% of ContextLimit.
+		if cfg.ContextLimit > 0 {
+			currentCtx := sess.CurrentContextTokens(baseOverheadTokens)
+			triggerAt := (cfg.ContextLimit * 4) / 5
+			if currentCtx >= triggerAt {
+				targetTokens := cfg.ContextLimit/2 - baseOverheadTokens
+				if targetTokens < 2048 {
+					targetTokens = 2048
+				}
+				minKeep := 2
+				if cfg.KeepRecentMessages > 0 && cfg.KeepRecentMessages < 6 {
+					minKeep = cfg.KeepRecentMessages
+				}
+				if compactedBefore, archived, err := sess.CompactToTarget(targetTokens, minKeep); err == nil && archived > 0 {
+					emit(Event{
+						Type:      EventCompacted,
+						Archived:  archived,
+						Compacted: compactedBefore,
+					})
+				}
 			}
 		}
 
@@ -330,8 +354,26 @@ func (a *Agent) runLoop(ctx context.Context, emit func(Event)) (string, error) {
 			}
 		})
 		if err != nil {
+			// Defensive fallback: if the provider rejected the prompt for exceeding
+			// context length, compact once and retry this step automatically.
+			if isContextLengthError(err) {
+				targetTokens := cfg.ContextLimit / 3
+				if compactedBefore, archived, cErr := sess.CompactToTarget(targetTokens, 2); cErr == nil && archived > 0 {
+					emit(Event{
+						Type:      EventCompacted,
+						Archived:  archived,
+						Compacted: compactedBefore,
+					})
+					continue
+				}
+			}
 			emit(Event{Type: EventError, Text: err.Error(), IsError: true})
 			return lastAssistantText, err
+		}
+
+		promptTokens := resp.Usage.InputTokens + resp.Usage.CacheWriteTokens + resp.Usage.CacheReadTokens
+		if promptTokens > 0 {
+			sess.RecordPromptTokens(promptTokens)
 		}
 
 		totalUsage.InputTokens += resp.Usage.InputTokens
@@ -422,4 +464,15 @@ func (a *Agent) runLoop(ctx context.Context, emit func(Event)) (string, error) {
 	u := totalUsage
 	emit(Event{Type: EventTurnDone, Text: lastAssistantText, Usage: &u})
 	return lastAssistantText, fmt.Errorf("reached max steps per turn (%d)", cfg.MaxStepsPerTurn)
+}
+
+func isContextLengthError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "context_length_exceeded") ||
+		strings.Contains(msg, "maximum context length") ||
+		strings.Contains(msg, "prompt is too long") ||
+		strings.Contains(msg, "too many tokens")
 }
