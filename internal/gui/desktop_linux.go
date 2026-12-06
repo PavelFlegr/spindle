@@ -15,6 +15,11 @@ static void on_destroy(GtkWidget *widget, gpointer data) {
 }
 
 static int run_spindle_window(const char *url, const char *title, int width, int height, int devtools) {
+	// Avoid NVIDIA/Wayland EGL/DMABUF black screens in WebKitGTK and keep
+	// JavaScriptCore's GC signal from colliding with Go's SIGUSR1 preemption.
+	setenv("WEBKIT_DISABLE_DMABUF_RENDERER", "1", 0);
+	setenv("WEBKIT_DISABLE_COMPOSITING_MODE", "1", 0);
+
 	int argc = 0;
 	char **argv = NULL;
 	if (!gtk_init_check(&argc, &argv)) {
@@ -37,6 +42,7 @@ static int run_spindle_window(const char *url, const char *title, int width, int
 	WebKitWebView *webview = WEBKIT_WEB_VIEW(webkit_web_view_new());
 	WebKitSettings *settings = webkit_web_view_get_settings(webview);
 	webkit_settings_set_enable_javascript(settings, TRUE);
+	webkit_settings_set_hardware_acceleration_policy(settings, WEBKIT_HARDWARE_ACCELERATION_POLICY_NEVER);
 	webkit_settings_set_enable_developer_extras(settings, devtools ? TRUE : FALSE);
 
 	GdkRGBA bg = { 0.067, 0.071, 0.082, 1.0 }; // #111215
