@@ -306,7 +306,10 @@ func (s *Server) handleNewSession(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	s.agent.SwitchSession(sess)
+	if err := s.agent.SwitchSession(sess); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"meta": sess.Meta()})
 }
 
@@ -325,7 +328,10 @@ func (s *Server) handleSelectSession(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
 		return
 	}
-	s.agent.SwitchSession(sess)
+	if err := s.agent.SwitchSession(sess); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"meta": sess.Meta()})
 }
 

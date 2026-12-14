@@ -119,7 +119,7 @@ func (a *Agent) emitAsync(ev Event) {
 func (a *Agent) Config() config.Config {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.cfg
+	return a.cfg.Clone()
 }
 
 func (a *Agent) Session() *session.Session {
@@ -172,7 +172,7 @@ func (a *Agent) SwitchSession(sess *session.Session) error {
 func (a *Agent) SetModel(spec string) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	nextCfg := a.cfg
+	nextCfg := a.cfg.Clone()
 	nextCfg.ApplyModelSpec(spec)
 	prov, err := llm.NewProvider(nextCfg)
 	if err != nil {
@@ -188,6 +188,7 @@ func (a *Agent) SetModel(spec string) error {
 
 // UpdateConfig applies new settings live (provider, model, keys, compaction, workdir, MCP servers).
 func (a *Agent) UpdateConfig(next config.Config) error {
+	next = next.Clone()
 	next.ResolveDefaults()
 	prov, err := llm.NewProvider(next)
 	if err != nil {
@@ -372,9 +373,9 @@ func (a *Agent) runLoop(ctx context.Context, turn turnSnapshot, emit func(Event)
 				if targetTokens < 2048 {
 					targetTokens = 2048
 				}
-				minKeep := 2
-				if cfg.KeepRecentMessages > 0 && cfg.KeepRecentMessages < 6 {
-					minKeep = cfg.KeepRecentMessages
+				minKeep := cfg.KeepRecentMessages
+				if minKeep < 2 {
+					minKeep = 2
 				}
 				if compactedBefore, archived, err := sess.CompactToTarget(targetTokens, minKeep); err == nil && archived > 0 {
 					emit(Event{
@@ -417,7 +418,7 @@ func (a *Agent) runLoop(ctx context.Context, turn turnSnapshot, emit func(Event)
 			return lastAssistantText, err
 		}
 
-		promptTokens := resp.Usage.InputTokens + resp.Usage.CacheWriteTokens + resp.Usage.CacheReadTokens
+		promptTokens := resp.Usage.TotalPromptTokens()
 		if promptTokens > 0 {
 			sess.RecordPromptTokens(promptTokens)
 		}

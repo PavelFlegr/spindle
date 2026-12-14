@@ -181,7 +181,10 @@ func handleSlashCommand(line string, ag *agent.Agent, sessions *session.Store) b
 			fmt.Printf("%serror:%s %v\n", colorRed, colorReset, err)
 			return false
 		}
-		ag.SwitchSession(s)
+		if err := ag.SwitchSession(s); err != nil {
+			fmt.Printf("%serror:%s %v\n", colorRed, colorReset, err)
+			return false
+		}
 		fmt.Printf("%sStarted new session %s%s\n", colorDim, s.Meta().ID, colorReset)
 
 	case "/sessions":
@@ -211,7 +214,10 @@ func handleSlashCommand(line string, ag *agent.Agent, sessions *session.Store) b
 			fmt.Printf("%serror:%s %v\n", colorRed, colorReset, err)
 			return false
 		}
-		ag.SwitchSession(s)
+		if err := ag.SwitchSession(s); err != nil {
+			fmt.Printf("%serror:%s %v\n", colorRed, colorReset, err)
+			return false
+		}
 		st := s.Stats()
 		fmt.Printf("%sResumed %s (%d msgs, compacted before %d)%s\n",
 			colorDim, s.Meta().ID, st.TotalMessages, st.CompactedBefore, colorReset)
