@@ -18,16 +18,27 @@ import (
 func DiscoverModels(ctx context.Context, p config.ProviderConfig) ([]string, error) {
 	base := strings.TrimRight(strings.TrimSpace(p.BaseURL), "/")
 	if base == "" {
-		if p.Protocol == "anthropic" {
+		switch p.Protocol {
+		case "anthropic":
 			base = "https://api.anthropic.com"
-		} else {
+		case "openai-codex":
+			base = "https://chatgpt.com/backend-api"
+		default:
 			base = "https://api.openai.com/v1"
 		}
 	}
 
 	endpoint := base + "/models"
-	if p.Protocol == "anthropic" && !strings.HasSuffix(base, "/v1") {
-		endpoint = base + "/v1/models"
+	switch p.Protocol {
+	case "anthropic":
+		if !strings.HasSuffix(base, "/v1") {
+			endpoint = base + "/v1/models"
+		}
+	case "openai-codex":
+		if strings.HasSuffix(base, "/codex/responses") {
+			base = strings.TrimSuffix(base, "/codex/responses")
+		}
+		endpoint = base + "/codex/models?client_version=0.99.0"
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
@@ -40,7 +51,8 @@ func DiscoverModels(ctx context.Context, p config.ProviderConfig) ([]string, err
 	}
 
 	tok := p.EffectiveToken()
-	if p.Protocol == "anthropic" {
+	switch p.Protocol {
+	case "anthropic":
 		req.Header.Set("anthropic-version", "2023-06-01")
 		if tok != "" {
 			if p.AuthType == "oauth" {
@@ -49,8 +61,19 @@ func DiscoverModels(ctx context.Context, p config.ProviderConfig) ([]string, err
 				req.Header.Set("x-api-key", tok)
 			}
 		}
-	} else if tok != "" {
+	case "openai-codex":
+		if tok == "" {
+			return nil, fmt.Errorf("openai-codex is not signed in; click Sign in with ChatGPT first")
+		}
 		req.Header.Set("Authorization", "Bearer "+tok)
+		req.Header.Set("originator", "spindle")
+		if acctID := extractChatGPTAccountID(tok); acctID != "" {
+			req.Header.Set("chatgpt-account-id", acctID)
+		}
+	default:
+		if tok != "" {
+			req.Header.Set("Authorization", "Bearer "+tok)
+		}
 	}
 
 	client := &http.Client{Timeout: 15 * time.Second}
@@ -65,14 +88,17 @@ func DiscoverModels(ctx context.Context, p config.ProviderConfig) ([]string, err
 		return nil, fmt.Errorf("detect models HTTP %d from %s: %s", resp.StatusCode, endpoint, strings.TrimSpace(string(raw)))
 	}
 
-	// Standard OpenAI & Anthropic shape: {"data": [{"id": "..."}]}
+	// Standard OpenAI/Anthropic shape: {"data": [{"id": "..."}]}
+	// Codex shape: {"models": [{"slug": "...", "visibility": "list"}]}
 	var wrapped struct {
 		Data []struct {
 			ID string `json:"id"`
 		} `json:"data"`
 		Models []struct {
-			ID   string `json:"id"`
-			Name string `json:"name"`
+			Slug       string `json:"slug"`
+			ID         string `json:"id"`
+			Name       string `json:"name"`
+			Visibility string `json:"visibility"`
 		} `json:"models"`
 	}
 	if err := json.Unmarshal(raw, &wrapped); err != nil {
@@ -95,12 +121,20 @@ func DiscoverModels(ctx context.Context, p config.ProviderConfig) ([]string, err
 		add(m.ID)
 	}
 	for _, m := range wrapped.Models {
-		if m.ID != "" {
+		if m.Visibility == "hide" {
+			continue
+		}
+		switch {
+		case m.Slug != "":
+			add(m.Slug)
+		case m.ID != "":
 			add(m.ID)
-		} else {
+		default:
 			add(m.Name)
 		}
 	}
-	sort.Strings(ids)
+	if p.Protocol != "openai-codex" {
+		sort.Strings(ids)
+	}
 	return ids, nil
 }

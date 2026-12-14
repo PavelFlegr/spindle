@@ -1073,7 +1073,7 @@ function renderModelList(filterText) {
       <span>${escapeHTML(p.name)}</span>
       <span style="display:inline-flex;align-items:center;gap:5px;">
         <span class="key-tag ${badge.ok ? '' : 'missing'}">${badge.text}</span>
-        ${p.protocol !== "openai-codex" ? `<button class="icon-btn" style="padding:2px 4px;" title="Detect models from /models" onclick="event.stopPropagation(); detectProviderModels('${p.id}', true)">${REFRESH_ICON}</button>` : ""}
+        <button class="icon-btn" style="padding:2px 4px;" title="Detect models from endpoint" onclick="event.stopPropagation(); detectProviderModels('${p.id}', true)">${REFRESH_ICON}</button>
       </span>
     </div>`;
     if (matched.length === 0) {
@@ -1290,7 +1290,8 @@ function renderProviderCards() {
       <div style="font-family:var(--mono);font-size:11px;color:var(--text-dim);overflow:hidden;text-overflow:ellipsis;">${escapeHTML(p.base_url || '(default)')} · ${count} model${count === 1 ? '' : 's'}</div>
       <div class="prov-actions">
         ${p.protocol === "openai-codex"
-          ? `<button class="btn sm primary" onclick="startProviderOAuth('${escapeHTML(p.id)}')">${p.has_auth ? 'Re-sign in' : 'Sign in with ChatGPT'}</button>`
+          ? `<button class="btn sm primary" onclick="startProviderOAuth('${escapeHTML(p.id)}')">${p.has_auth ? 'Re-sign in' : 'Sign in with ChatGPT'}</button>
+             <button class="btn sm" onclick="detectProviderModels('${escapeHTML(p.id)}', false)">Detect Models</button>`
           : `<button class="btn sm" onclick='openProviderForm(${JSON.stringify(p).replace(/'/g, "&#39;")})'>Edit</button>
              <button class="btn sm" onclick="detectProviderModels('${escapeHTML(p.id)}', false)">Detect Models</button>
              ${p.auth_type === "oauth" ? `<button class="btn sm primary" onclick="startProviderOAuth('${escapeHTML(p.id)}')">Sign in (OAuth)</button>` : ""}`}
