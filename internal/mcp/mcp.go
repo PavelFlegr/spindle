@@ -147,34 +147,56 @@ func (m *Manager) listServerTools(ctx context.Context, serverName string) ([]Too
 	if err != nil {
 		return nil, err
 	}
-	raw, err := c.call(ctx, "tools/list", map[string]any{})
-	if err != nil {
-		return nil, fmt.Errorf("mcp %s tools/list: %w", serverName, err)
-	}
-	var parsed struct {
-		Tools []struct {
-			Name        string         `json:"name"`
-			Description string         `json:"description"`
-			InputSchema map[string]any `json:"inputSchema"`
-		} `json:"tools"`
-	}
-	if err := json.Unmarshal(raw, &parsed); err != nil {
-		return nil, fmt.Errorf("mcp %s decode tools/list: %w", serverName, err)
+
+	const maxToolListPages = 50
+	var out []ToolInfo
+	cursor := ""
+	seenCursors := make(map[string]struct{})
+	for page := 0; page < maxToolListPages; page++ {
+		params := map[string]any{}
+		if cursor != "" {
+			params["cursor"] = cursor
+		}
+		raw, err := c.call(ctx, "tools/list", params)
+		if err != nil {
+			return nil, fmt.Errorf("mcp %s tools/list: %w", serverName, err)
+		}
+		var parsed struct {
+			Tools []struct {
+				Name        string         `json:"name"`
+				Description string         `json:"description"`
+				InputSchema map[string]any `json:"inputSchema"`
+			} `json:"tools"`
+			NextCursor string `json:"nextCursor"`
+		}
+		if err := json.Unmarshal(raw, &parsed); err != nil {
+			return nil, fmt.Errorf("mcp %s decode tools/list: %w", serverName, err)
+		}
+		for _, t := range parsed.Tools {
+			out = append(out, ToolInfo{
+				Server:      serverName,
+				Name:        t.Name,
+				Description: t.Description,
+				InputSchema: t.InputSchema,
+			})
+		}
+		next := strings.TrimSpace(parsed.NextCursor)
+		if next == "" {
+			break
+		}
+		if _, dup := seenCursors[next]; dup {
+			break
+		}
+		seenCursors[next] = struct{}{}
+		cursor = next
 	}
 
-	out := make([]ToolInfo, 0, len(parsed.Tools))
-	for _, t := range parsed.Tools {
-		out = append(out, ToolInfo{
-			Server:      serverName,
-			Name:        t.Name,
-			Description: t.Description,
-			InputSchema: t.InputSchema,
-		})
-	}
 	m.mu.Lock()
 	m.tools[serverName] = out
 	m.mu.Unlock()
-	return out, nil
+	cp := make([]ToolInfo, len(out))
+	copy(cp, out)
+	return cp, nil
 }
 
 // Call invokes tools/call on the named MCP server.
@@ -264,7 +286,10 @@ func (m *Manager) getClient(ctx context.Context, serverName string) (client, err
 		_ = c.close()
 		return nil, fmt.Errorf("mcp %s initialize: %w", serverName, err)
 	}
-	_ = c.notify(ctx, "notifications/initialized", map[string]any{})
+	if err := c.notify(ctx, "notifications/initialized", map[string]any{}); err != nil {
+		_ = c.close()
+		return nil, fmt.Errorf("mcp %s notifications/initialized: %w", serverName, err)
+	}
 
 	m.mu.Lock()
 	if existing, ok := m.clients[serverName]; ok {
@@ -283,7 +308,12 @@ type stdioClient struct {
 	cmd     *exec.Cmd
 	stdin   io.WriteCloser
 	stdout  *bufio.Reader
+	writeMu sync.Mutex
 	mu      sync.Mutex
+	pending map[int64]chan rpcResponse
+	readErr error
+	closed  bool
+	done    chan struct{}
 	nextID  atomic.Int64
 }
 
@@ -308,17 +338,58 @@ func newStdioClient(cfg config.MCPServerConfig) (*stdioClient, error) {
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("start mcp server %q: %w", cfg.Command, err)
 	}
-	return &stdioClient{
-		cmd:    cmd,
-		stdin:  stdin,
-		stdout: bufio.NewReaderSize(stdout, 256*1024),
-	}, nil
+	c := &stdioClient{
+		cmd:     cmd,
+		stdin:   stdin,
+		stdout:  bufio.NewReaderSize(stdout, 256*1024),
+		pending: make(map[int64]chan rpcResponse),
+		done:    make(chan struct{}),
+	}
+	go c.readLoop()
+	return c, nil
+}
+
+// readLoop owns stdout exclusively and routes each JSON-RPC response to its waiting call,
+// so cancelling a call never leaves competing readers on stdout.
+func (c *stdioClient) readLoop() {
+	defer close(c.done)
+	for {
+		raw, err := c.stdout.ReadBytes('\n')
+		if err != nil {
+			c.mu.Lock()
+			c.readErr = err
+			c.closed = true
+			for id, ch := range c.pending {
+				delete(c.pending, id)
+				close(ch)
+			}
+			c.mu.Unlock()
+			return
+		}
+		raw = bytes.TrimSpace(raw)
+		if len(raw) == 0 {
+			continue
+		}
+		var resp rpcResponse
+		if err := json.Unmarshal(raw, &resp); err != nil {
+			continue
+		}
+		if resp.ID == 0 {
+			continue
+		}
+		c.mu.Lock()
+		ch, ok := c.pending[resp.ID]
+		if ok {
+			delete(c.pending, resp.ID)
+		}
+		c.mu.Unlock()
+		if ok {
+			ch <- resp
+		}
+	}
 }
 
 func (c *stdioClient) call(ctx context.Context, method string, params any) (json.RawMessage, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
 	id := c.nextID.Add(1)
 	req := rpcRequest{JSONRPC: "2.0", ID: id, Method: method, Params: params}
 	line, err := json.Marshal(req)
@@ -326,59 +397,61 @@ func (c *stdioClient) call(ctx context.Context, method string, params any) (json
 		return nil, err
 	}
 	line = append(line, '\n')
-	if _, err := c.stdin.Write(line); err != nil {
+
+	ch := make(chan rpcResponse, 1)
+	c.mu.Lock()
+	if c.closed {
+		readErr := c.readErr
+		c.mu.Unlock()
+		if readErr != nil {
+			return nil, readErr
+		}
+		return nil, io.EOF
+	}
+	c.pending[id] = ch
+	c.mu.Unlock()
+
+	c.writeMu.Lock()
+	_, err = c.stdin.Write(line)
+	c.writeMu.Unlock()
+	if err != nil {
+		c.mu.Lock()
+		delete(c.pending, id)
+		c.mu.Unlock()
 		return nil, err
 	}
 
-	type readRes struct {
-		resp rpcResponse
-		err  error
-	}
-	ch := make(chan readRes, 1)
-	go func() {
-		for {
-			raw, err := c.stdout.ReadBytes('\n')
-			if err != nil {
-				ch <- readRes{err: err}
-				return
-			}
-			raw = bytes.TrimSpace(raw)
-			if len(raw) == 0 {
-				continue
-			}
-			var resp rpcResponse
-			if err := json.Unmarshal(raw, &resp); err != nil {
-				continue
-			}
-			if resp.ID == id {
-				ch <- readRes{resp: resp}
-				return
-			}
-		}
-	}()
-
 	select {
 	case <-ctx.Done():
+		c.mu.Lock()
+		delete(c.pending, id)
+		c.mu.Unlock()
 		return nil, ctx.Err()
-	case r := <-ch:
-		if r.err != nil {
-			return nil, r.err
+	case resp, ok := <-ch:
+		if !ok {
+			c.mu.Lock()
+			readErr := c.readErr
+			c.mu.Unlock()
+			if readErr != nil {
+				return nil, readErr
+			}
+			return nil, io.EOF
 		}
-		if r.resp.Error != nil {
-			return nil, fmt.Errorf("rpc error %d: %s", r.resp.Error.Code, r.resp.Error.Message)
+		if resp.Error != nil {
+			return nil, fmt.Errorf("rpc error %d: %s", resp.Error.Code, resp.Error.Message)
 		}
-		return r.resp.Result, nil
+		return resp.Result, nil
 	}
 }
 
 func (c *stdioClient) notify(_ context.Context, method string, params any) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	req := rpcRequest{JSONRPC: "2.0", Method: method, Params: params}
 	line, err := json.Marshal(req)
 	if err != nil {
 		return err
 	}
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
 	_, err = c.stdin.Write(append(line, '\n'))
 	return err
 }
@@ -389,6 +462,7 @@ func (c *stdioClient) close() error {
 		_ = c.cmd.Process.Kill()
 	}
 	_ = c.cmd.Wait()
+	<-c.done
 	return nil
 }
 
@@ -493,6 +567,7 @@ func (c *httpClient) notify(ctx context.Context, method string, params any) erro
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
 	for k, v := range c.headers {
 		req.Header.Set(k, v)
 	}
@@ -505,7 +580,18 @@ func (c *httpClient) notify(ctx context.Context, method string, params any) erro
 	if err != nil {
 		return err
 	}
-	_ = resp.Body.Close()
+	defer resp.Body.Close()
+
+	if sid := resp.Header.Get("Mcp-Session-Id"); sid != "" {
+		c.mu.Lock()
+		c.sessionID = sid
+		c.mu.Unlock()
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(errBody)))
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 	return nil
 }
 

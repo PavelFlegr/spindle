@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"html"
 	"io"
 	"net"
 	"net/http"
@@ -77,27 +78,42 @@ func StartPKCEFlow(ctx context.Context, p config.ProviderConfig, openURL func(st
 	mux := http.NewServeMux()
 	mux.HandleFunc(callbackPath, func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
+		// Validate state before handling errors or signaling cbCh so stray or forged
+		// callbacks cannot abort an in-progress login.
+		if q.Get("state") != state {
+			http.Error(w, "invalid OAuth state", http.StatusBadRequest)
+			return
+		}
 		if errMsg := q.Get("error"); errMsg != "" {
 			desc := q.Get("error_description")
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			_, _ = fmt.Fprintf(w, "<h3>Sign-in failed: %s</h3><p>%s</p><p>You can close this tab.</p>", errMsg, desc)
-			cbCh <- cbResult{err: fmt.Errorf("oauth error %s: %s", errMsg, desc)}
-			return
-		}
-		if q.Get("state") != state {
-			http.Error(w, "invalid OAuth state", http.StatusBadRequest)
-			cbCh <- cbResult{err: fmt.Errorf("oauth state mismatch")}
+			_, _ = fmt.Fprintf(
+				w,
+				"<h3>Sign-in failed: %s</h3><p>%s</p><p>You can close this tab.</p>",
+				html.EscapeString(errMsg),
+				html.EscapeString(desc),
+			)
+			select {
+			case cbCh <- cbResult{err: fmt.Errorf("oauth error %s: %s", errMsg, desc)}:
+			default:
+			}
 			return
 		}
 		code := q.Get("code")
 		if code == "" {
 			http.Error(w, "missing authorization code", http.StatusBadRequest)
-			cbCh <- cbResult{err: fmt.Errorf("oauth callback missing code")}
+			select {
+			case cbCh <- cbResult{err: fmt.Errorf("oauth callback missing code")}:
+			default:
+			}
 			return
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = fmt.Fprint(w, "<h3>Spindle sign-in complete</h3><p>You can close this tab and return to Spindle.</p>")
-		cbCh <- cbResult{code: code}
+		select {
+		case cbCh <- cbResult{code: code}:
+		default:
+		}
 	})
 
 	srv := &http.Server{Handler: mux}
