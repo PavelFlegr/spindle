@@ -756,7 +756,23 @@ function showToast(msg, isErr) {
 }
 
 function escapeHTML(s) {
-  return (s || "").replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  return String(s == null ? "" : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+function extractToolCode(args) {
+  if (args == null) return "";
+  if (typeof args === "object") {
+    if (typeof args.code === "string") return args.code;
+    try { return JSON.stringify(args, null, 2); } catch { return String(args); }
+  }
+  if (typeof args === "string") {
+    try {
+      const parsed = JSON.parse(args);
+      if (parsed && typeof parsed.code === "string") return parsed.code;
+    } catch {}
+    return args;
+  }
+  return String(args);
 }
 
 function copyCodeBlock(btn) {
@@ -1041,8 +1057,7 @@ function renderTranscript() {
       if (m.content) inner += `<div class="prose">${renderMarkdown(m.content)}</div>`;
       if (m.tool_calls && m.tool_calls.length) {
         for (const tc of m.tool_calls) {
-          let code = "";
-          try { code = JSON.parse(tc.arguments).code || ""; } catch { code = tc.arguments || ""; }
+          const code = extractToolCode(tc.arguments);
           const out = toolOutputs[tc.id];
           const isErr = out && out.is_error;
           const preview = (code.trim().split("\n")[0] || "codemode").slice(0, 84);
