@@ -264,7 +264,7 @@ func (e *Env) installBindings(ctx context.Context, vm *goja.Runtime, logFn func(
 				maxResults = optInt(m, "maxResults", 200)
 			}
 		}
-		res, err := findTool(e.WorkDir, pattern, root, maxResults)
+		res, err := findTool(ctx, e.WorkDir, pattern, root, maxResults)
 		if err != nil {
 			throw(err)
 		}
@@ -286,7 +286,7 @@ func (e *Env) installBindings(ctx context.Context, vm *goja.Runtime, logFn func(
 				maxResults = optInt(m, "maxResults", 100)
 			}
 		}
-		res, err := grepTool(e.WorkDir, pattern, root, glob, maxResults)
+		res, err := grepTool(ctx, e.WorkDir, pattern, root, glob, maxResults)
 		if err != nil {
 			throw(err)
 		}
@@ -499,10 +499,10 @@ func (e *Env) runParallelTask(ctx context.Context, fnName string, args []any) (a
 		return lsTool(e.WorkDir, strArg(0))
 	case "find":
 		opts := mapArg(2)
-		return findTool(e.WorkDir, strArg(0), strArg(1), optInt(opts, "maxResults", 200))
+		return findTool(ctx, e.WorkDir, strArg(0), strArg(1), optInt(opts, "maxResults", 200))
 	case "grep":
 		opts := mapArg(2)
-		return grepTool(e.WorkDir, strArg(0), strArg(1), optString(opts, "glob", ""), optInt(opts, "maxResults", 100))
+		return grepTool(ctx, e.WorkDir, strArg(0), strArg(1), optString(opts, "glob", ""), optInt(opts, "maxResults", 100))
 	case "bash":
 		opts := mapArg(1)
 		return bashTool(ctx, e.WorkDir, strArg(0), optString(opts, "cwd", ""), optInt(opts, "timeoutMs", 30000))
