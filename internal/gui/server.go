@@ -149,6 +149,7 @@ func (s *Server) Handler() http.Handler {
 	apiMux.HandleFunc("POST /api/sessions", s.handleNewSession)
 	apiMux.HandleFunc("POST /api/sessions/{id}/select", s.handleSelectSession)
 	apiMux.HandleFunc("POST /api/compact", s.handleCompact)
+	apiMux.HandleFunc("POST /api/revert", requireJSON(s.handleRevert))
 	apiMux.HandleFunc("POST /api/model", requireJSON(s.handleModel))
 	apiMux.HandleFunc("GET /api/subagents/{id}", s.handleReadSubagent)
 	apiMux.HandleFunc("POST /api/subagents/{id}/steer", requireJSON(s.handleSteerSubagent))
@@ -344,6 +345,33 @@ func (s *Server) handleCompact(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"compacted_before": boundary,
 		"archived":         archived,
+	})
+}
+
+func (s *Server) handleRevert(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Index int `json:"index"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON"})
+		return
+	}
+
+	s.turnMu.Lock()
+	defer s.turnMu.Unlock()
+	if s.streaming {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "cannot revert while turn is streaming"})
+		return
+	}
+
+	prompt, err := s.agent.RevertTo(body.Index)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"prompt": prompt,
+		"meta":   s.agent.Session().Meta(),
 	})
 }
 

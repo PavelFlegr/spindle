@@ -57,10 +57,11 @@ type Stats struct {
 }
 
 type record struct {
-	Type            string    `json:"type"` // "meta", "entry", "compact"
+	Type            string    `json:"type"` // "meta", "entry", "compact", "revert"
 	Meta            *Meta     `json:"meta,omitempty"`
 	Entry           *Entry    `json:"entry,omitempty"`
 	CompactedBefore int       `json:"compacted_before,omitempty"`
+	RevertTo        int       `json:"revert_to,omitempty"`
 	Timestamp       time.Time `json:"timestamp,omitempty"`
 }
 
@@ -236,6 +237,14 @@ func (st *Store) Load(id string) (*Session, error) {
 			}
 		case "compact":
 			s.meta.CompactedBefore = rec.CompactedBefore
+			s.meta.UpdatedAt = rec.Timestamp
+		case "revert":
+			if rec.RevertTo >= 0 && rec.RevertTo <= len(s.entries) {
+				s.entries = s.entries[:rec.RevertTo]
+			}
+			if s.meta.CompactedBefore > len(s.entries) {
+				s.meta.CompactedBefore = len(s.entries)
+			}
 			s.meta.UpdatedAt = rec.Timestamp
 		}
 	}
@@ -491,6 +500,52 @@ func messageChars(m llm.Message) int {
 		n += len(tc.Name) + len(tc.Arguments)
 	}
 	return n
+}
+
+// RevertTo rewinds the session to just before the user message at index,
+// returning that user message's content so the caller can edit and rerun it.
+func (s *Session) RevertTo(index int) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if index < 0 || index >= len(s.entries) {
+		return "", fmt.Errorf("invalid message index %d", index)
+	}
+	if s.entries[index].Message.Role != llm.RoleUser {
+		return "", fmt.Errorf("can only revert to a user prompt (index %d is %s)", index, s.entries[index].Message.Role)
+	}
+
+	prompt := s.entries[index].Message.Content
+	s.entries = s.entries[:index]
+	if s.meta.CompactedBefore > index {
+		s.meta.CompactedBefore = index
+	}
+	s.lastPromptTokens = 0
+	s.lastPromptMessageCount = 0
+	now := time.Now().UTC()
+	s.meta.UpdatedAt = now
+	s.meta.MessageCount = len(s.entries)
+
+	if err := s.appendRecord(record{
+		Type:      "revert",
+		RevertTo:  index,
+		Timestamp: now,
+	}); err != nil {
+		return "", err
+	}
+	return prompt, nil
+}
+
+// LastUserIndex returns the index of the most recent user message, or -1 if none exists.
+func (s *Session) LastUserIndex() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for i := len(s.entries) - 1; i >= 0; i-- {
+		if s.entries[i].Message.Role == llm.RoleUser {
+			return i
+		}
+	}
+	return -1
 }
 
 // Compact truncates older messages from the active context window while preserving

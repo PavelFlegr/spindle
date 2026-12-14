@@ -101,3 +101,37 @@ func TestCompactToTargetRespectsBudgetAndMinimum(t *testing.T) {
 		t.Fatalf("expected two complete turns retained, got cut=%d archived=%d err=%v", cut, n, err)
 	}
 }
+
+func TestRevertPersistsAcrossReload(t *testing.T) {
+	store, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	s, err := store.Create("openai", "gpt-4.1", "", "", "")
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	_, _ = s.Append(llm.Message{Role: llm.RoleUser, Content: "first prompt"})
+	_, _ = s.Append(llm.Message{Role: llm.RoleAssistant, Content: "first answer"})
+	_, _ = s.Append(llm.Message{Role: llm.RoleUser, Content: "second prompt"})
+	_, _ = s.Append(llm.Message{Role: llm.RoleAssistant, Content: "second answer"})
+
+	prompt, err := s.RevertTo(2)
+	if err != nil {
+		t.Fatalf("RevertTo: %v", err)
+	}
+	if prompt != "second prompt" {
+		t.Fatalf("got prompt %q, want %q", prompt, "second prompt")
+	}
+	if len(s.Entries()) != 2 {
+		t.Fatalf("expected 2 remaining entries, got %d", len(s.Entries()))
+	}
+
+	reloaded, err := store.Load(s.Meta().ID)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if len(reloaded.Entries()) != 2 || reloaded.Entries()[1].Message.Content != "first answer" {
+		t.Fatalf("unexpected reloaded entries after revert: %+v", reloaded.Entries())
+	}
+}

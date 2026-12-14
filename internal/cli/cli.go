@@ -171,6 +171,7 @@ func handleSlashCommand(line string, ag *agent.Agent, sessions *session.Store) b
   /steer <name> <msg>     Steer a background subagent
   /memory                 Show persistent MEMORY.md and USER.md
   /compact                Truncate older turns (full history remains searchable)
+  /revert                 Rewind the last user prompt so you can rerun it
   /model <provider/model> Switch active model (inherited by new subagents)
   /quit                   Exit spindle`)
 
@@ -250,6 +251,19 @@ func handleSlashCommand(line string, ag *agent.Agent, sessions *session.Store) b
 		u, _ := ag.Memory().Read(memory.TargetUser)
 		fmt.Printf("%sMEMORY (%d%% — %d/%d chars)%s\n%s\n", colorBold, m.Percent, m.Chars, m.Limit, colorReset, coalesce(m.Raw, "(empty)\n"))
 		fmt.Printf("%sUSER (%d%% — %d/%d chars)%s\n%s", colorBold, u.Percent, u.Chars, u.Limit, colorReset, coalesce(u.Raw, "(empty)\n"))
+
+	case "/revert":
+		idx := ag.Session().LastUserIndex()
+		if idx < 0 {
+			fmt.Println("No user prompt to revert.")
+			return false
+		}
+		prompt, err := ag.RevertTo(idx)
+		if err != nil {
+			fmt.Printf("%serror:%s %v\n", colorRed, colorReset, err)
+			return false
+		}
+		fmt.Printf("%sReverted before prompt #%d:%s %s\n", colorYellow, idx, colorReset, firstLine(prompt))
 
 	case "/compact":
 		boundary, archived, err := ag.Compact()

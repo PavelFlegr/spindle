@@ -257,6 +257,23 @@ func (a *Agent) ContextUsage() (int, int) {
 	return sess.CurrentContextTokens(sysOverhead), maxCtx
 }
 
+// RevertTo rewinds the active session to just before the user prompt at index
+// and returns that prompt's text so the user can edit and rerun from that point.
+func (a *Agent) RevertTo(index int) (string, error) {
+	a.mu.Lock()
+	sess := a.sess
+	a.mu.Unlock()
+	if sess == nil {
+		return "", fmt.Errorf("no active session")
+	}
+	prompt, err := sess.RevertTo(index)
+	if err != nil {
+		return "", err
+	}
+	a.drainNotices(sess.Meta().ID)
+	return prompt, nil
+}
+
 // Compact manually triggers truncation-based compaction on the active session.
 func (a *Agent) Compact() (int, int, error) {
 	a.mu.Lock()
