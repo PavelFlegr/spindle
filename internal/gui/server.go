@@ -552,8 +552,11 @@ func (s *Server) handleUpsertProvider(w http.ResponseWriter, r *http.Request) {
 	// Optional auto-detection right on save.
 	var detectErr string
 	if body.AutoDetect {
-		if detected, err := llm.DiscoverModels(r.Context(), body); err == nil && len(detected) > 0 {
+		if detected, contexts, err := llm.DiscoverModelsWithContext(r.Context(), body); err == nil && len(detected) > 0 {
 			body.Models = detected
+			if len(contexts) > 0 {
+				body.ModelContexts = contexts
+			}
 		} else if err != nil {
 			detectErr = err.Error()
 		}
@@ -599,12 +602,15 @@ func (s *Server) handleDetectModels(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "provider not found"})
 		return
 	}
-	models, err := llm.DiscoverModels(r.Context(), p)
+	models, contexts, err := llm.DiscoverModelsWithContext(r.Context(), p)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return
 	}
 	p.Models = models
+	if len(contexts) > 0 {
+		p.ModelContexts = contexts
+	}
 	next.UpsertProvider(p)
 	if err := s.agent.UpdateConfig(next); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -649,8 +655,11 @@ func (s *Server) handleStartOAuth(w http.ResponseWriter, r *http.Request) {
 		p.OAuthExpiresAt = time.Now().Unix() + tok.ExpiresIn
 	}
 	if p.AutoDetect {
-		if detected, err := llm.DiscoverModels(ctx, p); err == nil && len(detected) > 0 {
+		if detected, contexts, err := llm.DiscoverModelsWithContext(ctx, p); err == nil && len(detected) > 0 {
 			p.Models = detected
+			if len(contexts) > 0 {
+				p.ModelContexts = contexts
+			}
 		}
 	}
 	next.UpsertProvider(p)

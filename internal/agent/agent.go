@@ -248,7 +248,7 @@ func (a *Agent) drainNotices(sessionID string) []string {
 func (a *Agent) ContextUsage() (int, int) {
 	a.mu.Lock()
 	sess := a.sess
-	maxCtx := a.cfg.ContextLimit
+	maxCtx := a.cfg.EffectiveContextLimit()
 	sysOverhead := (len(a.buildSystemPrompt()) + len(codemode.ToolSpec(true).Description)) / 4
 	a.mu.Unlock()
 	if sess == nil {
@@ -384,13 +384,14 @@ func (a *Agent) runLoop(ctx context.Context, turn turnSnapshot, emit func(Event)
 			return lastAssistantText, err
 		}
 
-		// Automatic compaction based on current context vs max context:
-		// trigger at 80% of ContextLimit and compact down to ~50% of ContextLimit.
-		if cfg.ContextLimit > 0 {
+		// Automatic compaction based on current context vs active model's max context:
+		// trigger at 80% of EffectiveContextLimit and compact down to ~50%.
+		maxCtx := cfg.EffectiveContextLimit()
+		if maxCtx > 0 {
 			currentCtx := sess.CurrentContextTokens(baseOverheadTokens)
-			triggerAt := (cfg.ContextLimit * 4) / 5
+			triggerAt := (maxCtx * 4) / 5
 			if currentCtx >= triggerAt {
-				targetTokens := cfg.ContextLimit/2 - baseOverheadTokens
+				targetTokens := maxCtx/2 - baseOverheadTokens
 				if targetTokens < 2048 {
 					targetTokens = 2048
 				}
@@ -428,7 +429,7 @@ func (a *Agent) runLoop(ctx context.Context, turn turnSnapshot, emit func(Event)
 			// Defensive fallback: if the provider rejected the prompt for exceeding
 			// context length, compact once and retry this step automatically.
 			if isContextLengthError(err) {
-				targetTokens := cfg.ContextLimit / 3
+				targetTokens := cfg.EffectiveContextLimit() / 3
 				if compactedBefore, archived, cErr := sess.CompactToTarget(targetTokens, 2); cErr == nil && archived > 0 {
 					emit(Event{
 						Type:      EventCompacted,

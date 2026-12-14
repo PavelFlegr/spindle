@@ -26,9 +26,10 @@ type ProviderConfig struct {
 	AuthType   string            `json:"auth_type,omitempty"` // "api_key" (default), "oauth", or "none"
 	APIKey     string            `json:"api_key,omitempty"`
 	APIKeyEnv  string            `json:"api_key_env,omitempty"`
-	Headers    map[string]string `json:"headers,omitempty"`
-	Models     []string          `json:"models,omitempty"`
-	AutoDetect bool              `json:"auto_detect,omitempty"`
+	Headers       map[string]string `json:"headers,omitempty"`
+	Models        []string          `json:"models,omitempty"`
+	ModelContexts map[string]int    `json:"model_contexts,omitempty"` // advertised max context window per model ID
+	AutoDetect    bool              `json:"auto_detect,omitempty"`
 
 	// OAuth 2.0 PKCE fields (used when AuthType == "oauth").
 	OAuthAuthorizeURL string `json:"oauth_authorize_url,omitempty"`
@@ -100,6 +101,19 @@ func OpenAICodexProvider() ProviderConfig {
 			"gpt-5.6-luna",
 			"gpt-5.5",
 			"gpt-5.4",
+		},
+		ModelContexts: map[string]int{
+			"gpt-6.3-astra":       272000,
+			"gpt-6.2-astra":       272000,
+			"gpt-6.2-sol":         272000,
+			"gpt-6.1-terra":       272000,
+			"gpt-6-luna":          272000,
+			"gpt-5.6-terra":       272000,
+			"gpt-5.6-luna":        272000,
+			"gpt-5.5":             272000,
+			"gpt-5.4":             272000,
+			"gpt-5.4-mini":        272000,
+			"gpt-5.3-codex-spark": 128000,
 		},
 	}
 }
@@ -182,6 +196,13 @@ func (c Config) Clone() Config {
 		for i, p := range c.Providers {
 			p.Models = cloneStringSlice(p.Models)
 			p.Headers = cloneStringMap(p.Headers)
+			if p.ModelContexts != nil {
+				mc := make(map[string]int, len(p.ModelContexts))
+				for k, v := range p.ModelContexts {
+					mc[k] = v
+				}
+				p.ModelContexts = mc
+			}
 			out.Providers[i] = p
 		}
 	}
@@ -391,6 +412,47 @@ func (c Config) ActiveProvider() ProviderConfig {
 		BaseURL:  c.BaseURL,
 		AuthType: "api_key",
 		APIKey:   c.APIKey,
+	}
+}
+
+// EffectiveContextLimit returns the max context window (in tokens) for the
+// active provider and model: provider-advertised limit first, then known model
+// defaults, falling back to Config.ContextLimit (default 128000).
+func (c Config) EffectiveContextLimit() int {
+	if p, ok := c.FindProvider(c.Provider); ok && len(p.ModelContexts) > 0 {
+		if n := p.ModelContexts[c.Model]; n > 0 {
+			return n
+		}
+	}
+	if n := inferModelContextLimit(c.Model); n > 0 {
+		return n
+	}
+	if c.ContextLimit > 0 {
+		return c.ContextLimit
+	}
+	return 128000
+}
+
+func inferModelContextLimit(model string) int {
+	m := strings.ToLower(strings.TrimSpace(model))
+	if idx := strings.LastIndex(m, "/"); idx >= 0 {
+		m = m[idx+1:]
+	}
+	switch {
+	case strings.HasPrefix(m, "claude-"):
+		return 200000
+	case strings.HasPrefix(m, "gpt-4.1"):
+		return 1047576
+	case strings.HasPrefix(m, "gpt-5.3-codex-spark"):
+		return 128000
+	case strings.HasPrefix(m, "gpt-5."), strings.HasPrefix(m, "gpt-6"):
+		return 272000
+	case strings.HasPrefix(m, "o3"), strings.HasPrefix(m, "o4-"):
+		return 200000
+	case strings.HasPrefix(m, "gemini-2.5"), strings.HasPrefix(m, "gemini-3"), strings.HasPrefix(m, "gemini-4"):
+		return 1000000
+	default:
+		return 0
 	}
 }
 
