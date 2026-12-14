@@ -203,6 +203,22 @@
     .prose ul, .prose ol { margin: 6px 0 12px 22px; padding: 0; }
     .prose li { margin: 3px 0; }
     .prose hr { border: none; border-top: 1px solid var(--border); margin: 14px 0; }
+    .prose del { color: var(--text-dim); }
+    .table-wrap {
+      margin: 12px 0; overflow-x: auto; border: 1px solid var(--border);
+      border-radius: 9px; background: #0c0e13;
+    }
+    .prose table {
+      width: 100%; border-collapse: collapse; font-size: 13px; line-height: 1.5;
+    }
+    .prose thead { background: rgba(255, 255, 255, 0.04); }
+    .prose th, .prose td {
+      padding: 8px 12px; border-bottom: 1px solid var(--border);
+      text-align: left; vertical-align: top;
+    }
+    .prose th { font-weight: 600; color: #fff; white-space: nowrap; }
+    .prose tbody tr:last-child td { border-bottom: none; }
+    .prose tbody tr:nth-child(even) { background: rgba(255, 255, 255, 0.018); }
     .prose code {
       font-family: var(--mono); font-size: 12.5px;
       background: rgba(255,255,255,0.07); border: 1px solid rgba(255,255,255,0.06);
@@ -756,9 +772,32 @@ function renderInline(text) {
   let h = escapeHTML(text);
   h = h.replace(/`([^`\n]+)`/g, "<code>$1</code>");
   h = h.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
+  h = h.replace(/~~([^~\n]+)~~/g, "<del>$1</del>");
   h = h.replace(/\*([^*\n]+)\*/g, "<em>$1</em>");
   h = h.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
   return h;
+}
+
+function splitTableRow(line) {
+  let s = line.trim();
+  if (s.startsWith("|")) s = s.slice(1);
+  if (s.endsWith("|")) s = s.slice(0, -1);
+  return s.split("|").map(c => c.trim());
+}
+
+function isTableSeparator(line) {
+  const cells = splitTableRow(line);
+  return cells.length > 0 && cells.every(c => /^:?-{3,}:?$/.test(c));
+}
+
+function parseTableAlignments(line) {
+  return splitTableRow(line).map(c => {
+    const left = c.startsWith(":");
+    const right = c.endsWith(":");
+    if (left && right) return "center";
+    if (right) return "right";
+    return "left";
+  });
 }
 
 function renderMarkdown(md) {
@@ -783,14 +822,47 @@ function renderMarkdown(md) {
       if (inUL) { out += "</ul>"; inUL = false; }
       if (inOL) { out += "</ol>"; inOL = false; }
     };
-    for (const line of lines) {
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
       if (line.trim() === "") { flushPara(); closeLists(); continue; }
       if (/^---+$/.test(line.trim())) { flushPara(); closeLists(); out += "<hr>"; continue; }
-      const hMatch = line.match(/^(#{1,3})\s+(.+)$/);
+
+      // GFM Pipe Table: header row + separator row + body rows
+      if (line.includes("|") && i + 1 < lines.length && isTableSeparator(lines[i + 1])) {
+        flushPara(); closeLists();
+        const headers = splitTableRow(line);
+        const aligns = parseTableAlignments(lines[i + 1]);
+        i += 2;
+        const rows = [];
+        while (i < lines.length && lines[i].trim() !== "" && lines[i].includes("|")) {
+          rows.push(splitTableRow(lines[i]));
+          i++;
+        }
+        i--;
+        let tbl = '<div class="table-wrap"><table><thead><tr>';
+        for (let c = 0; c < headers.length; c++) {
+          const al = aligns[c] || "left";
+          tbl += `<th style="text-align:${al}">${renderInline(headers[c])}</th>`;
+        }
+        tbl += "</tr></thead><tbody>";
+        for (const r of rows) {
+          tbl += "<tr>";
+          for (let c = 0; c < headers.length; c++) {
+            const al = aligns[c] || "left";
+            tbl += `<td style="text-align:${al}">${renderInline(r[c] || "")}</td>`;
+          }
+          tbl += "</tr>";
+        }
+        tbl += "</tbody></table></div>";
+        out += tbl;
+        continue;
+      }
+
+      const hMatch = line.match(/^(#{1,4})\s+(.+)$/);
       if (hMatch) {
         flushPara(); closeLists();
-        const tag = "h" + (hMatch[1].length + 1);
-        out += `<${tag}>${renderInline(hMatch[2])}</${tag}>`;
+        const level = Math.min(4, hMatch[1].length + 1);
+        out += `<h${level}>${renderInline(hMatch[2])}</h${level}>`;
         continue;
       }
       const bq = line.match(/^>\s?(.*)$/);
@@ -800,7 +872,13 @@ function renderMarkdown(md) {
         flushPara();
         if (inOL) { out += "</ol>"; inOL = false; }
         if (!inUL) { out += "<ul>"; inUL = true; }
-        out += `<li>${renderInline(ul[1])}</li>`;
+        let item = ul[1];
+        if (item.startsWith("[x] ") || item.startsWith("[X] ")) {
+          item = "☑ " + item.slice(4);
+        } else if (item.startsWith("[ ] ")) {
+          item = "☐ " + item.slice(4);
+        }
+        out += `<li>${renderInline(item)}</li>`;
         continue;
       }
       const ol = line.match(/^\s*\d+\.\s+(.+)$/);
@@ -957,7 +1035,7 @@ function renderTranscript() {
               <span class="badge">thinking</span>
               <span class="tool-preview">${escapeHTML(tPreview)}</span>
             </summary>
-            <div class="think-body">${escapeHTML(m.thinking)}</div>
+            <div class="think-body prose">${renderMarkdown(m.thinking)}</div>
           </details>`;
       }
       if (m.content) inner += `<div class="prose">${renderMarkdown(m.content)}</div>`;
@@ -999,7 +1077,7 @@ function renderTranscript() {
               <span class="badge ${isLast ? 'run' : ''}">${isLast ? 'thinking…' : 'thinking'}</span>
               <span class="tool-preview">${escapeHTML(tPreview)}</span>
             </summary>
-            <div class="think-body">${escapeHTML(b.text)}${isLast ? '<span class="stream-cursor"></span>' : ''}</div>
+            <div class="think-body prose">${renderMarkdown(b.text)}${isLast ? '<span class="stream-cursor"></span>' : ''}</div>
           </details>`;
       } else if (b.kind === "text") {
         live += `<div class="prose">${renderMarkdown(b.text)}${isLast ? '<span class="stream-cursor"></span>' : ''}</div>`;

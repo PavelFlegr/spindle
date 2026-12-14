@@ -48,6 +48,7 @@ type codexRequest struct {
 	ToolChoice        string          `json:"tool_choice,omitempty"`
 	ParallelToolCalls bool            `json:"parallel_tool_calls,omitempty"`
 	Reasoning         *codexReasoning `json:"reasoning,omitempty"`
+	Include           []string        `json:"include,omitempty"`
 	Store             bool            `json:"store"`
 	Stream            bool            `json:"stream"`
 }
@@ -86,10 +87,11 @@ func (c *CodexClient) Stream(ctx context.Context, req Request, onEvent func(Stre
 		ParallelToolCalls: true,
 		Reasoning: &codexReasoning{
 			Effort:  "medium",
-			Summary: "auto",
+			Summary: "detailed",
 		},
-		Store:  false,
-		Stream: true,
+		Include: []string{"reasoning.encrypted_content"},
+		Store:   false,
+		Stream:  true,
 	}
 
 	body, err := json.Marshal(payload)
@@ -219,10 +221,14 @@ func parseCodexSSE(r io.Reader, onEvent func(StreamEvent)) (Response, error) {
 				CallID    string `json:"call_id"`
 				Name      string `json:"name"`
 				Arguments string `json:"arguments"`
-				Content   []struct {
+				Content []struct {
 					Type string `json:"type"`
 					Text string `json:"text"`
 				} `json:"content"`
+				Summary []struct {
+					Type string `json:"type"`
+					Text string `json:"text"`
+				} `json:"summary"`
 			} `json:"item"`
 			Response *struct {
 				IncompleteDetails *struct {
@@ -272,7 +278,7 @@ func parseCodexSSE(r io.Reader, onEvent func(StreamEvent)) (Response, error) {
 					onEvent(StreamEvent{ThinkingDelta: "\n\n"})
 				}
 			}
-		case "response.reasoning_summary_text.delta":
+		case "response.reasoning_summary_text.delta", "response.reasoning_text.delta":
 			if ev.Delta != "" {
 				thinkingBuf.WriteString(ev.Delta)
 				if onEvent != nil {
@@ -305,6 +311,20 @@ func parseCodexSSE(r io.Reader, onEvent func(StreamEvent)) (Response, error) {
 				b.args.WriteString(ev.Delta)
 			}
 		case "response.output_item.done":
+			if ev.Item != nil && ev.Item.Type == "reasoning" && thinkingBuf.Len() == 0 {
+				for i, part := range ev.Item.Summary {
+					if part.Text == "" {
+						continue
+					}
+					if i > 0 && thinkingBuf.Len() > 0 {
+						thinkingBuf.WriteString("\n\n")
+					}
+					thinkingBuf.WriteString(part.Text)
+					if onEvent != nil {
+						onEvent(StreamEvent{ThinkingDelta: part.Text})
+					}
+				}
+			}
 			if ev.Item != nil && ev.Item.Type == "message" && textBuf.Len() == 0 {
 				for _, part := range ev.Item.Content {
 					if part.Text != "" {
