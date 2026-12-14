@@ -2,7 +2,10 @@ package gui
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/subtle"
 	"embed"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -26,8 +29,9 @@ var staticFS embed.FS
 
 // Server serves the Hermes-style dark web GUI and SSE/JSON API.
 type Server struct {
-	agent    *agent.Agent
-	sessions *session.Store
+	agent     *agent.Agent
+	sessions  *session.Store
+	authToken string
 
 	subMu       sync.Mutex
 	subscribers map[chan agent.Event]struct{}
@@ -37,10 +41,19 @@ type Server struct {
 	streaming  bool
 }
 
+func generateAuthToken() string {
+	var b [32]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		panic("gui: generate auth token: " + err.Error())
+	}
+	return hex.EncodeToString(b[:])
+}
+
 func NewServer(ag *agent.Agent, sessions *session.Store) *Server {
 	s := &Server{
 		agent:       ag,
 		sessions:    sessions,
+		authToken:   generateAuthToken(),
 		subscribers: make(map[chan agent.Event]struct{}),
 	}
 	ag.SetAsyncHandler(func(ev agent.Event) {
@@ -60,37 +73,89 @@ func (s *Server) broadcast(ev agent.Event) {
 	}
 }
 
+func (s *Server) validToken(r *http.Request, allowQuery bool) bool {
+	if s.authToken == "" {
+		return false
+	}
+	tok := r.Header.Get("X-Spindle-Token")
+	if tok == "" && allowQuery {
+		tok = r.URL.Query().Get("token")
+	}
+	return subtle.ConstantTimeCompare([]byte(tok), []byte(s.authToken)) == 1
+}
+
+func hasJSONContentType(r *http.Request) bool {
+	ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
+	if !strings.HasPrefix(ct, "application/json") {
+		return false
+	}
+	rest := ct[len("application/json"):]
+	return rest == "" || rest[0] == ';' || rest[0] == ' ' || rest[0] == '\t'
+}
+
+func requireJSON(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !hasJSONContentType(r) {
+			writeJSON(w, http.StatusUnsupportedMediaType, map[string]any{"error": "Content-Type must be application/json"})
+			return
+		}
+		next(w, r)
+	}
+}
+
+func (s *Server) protectAPI(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if origins := r.Header.Values("Origin"); len(origins) > 0 {
+			if len(origins) != 1 || origins[0] != "http://"+r.Host {
+				writeJSON(w, http.StatusForbidden, map[string]any{"error": "cross-origin request forbidden"})
+				return
+			}
+		}
+		allowQuery := r.Method == http.MethodGet && r.URL.Path == "/api/events"
+		if !s.validToken(r, allowQuery) {
+			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "missing or invalid X-Spindle-Token"})
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 
-	indexBytes, _ := fs.ReadFile(staticFS, "static/index.html")
-	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/" {
-			http.NotFound(w, r)
-			return
-		}
+	rawIndex, err := fs.ReadFile(staticFS, "static/index.html")
+	if err != nil {
+		panic("gui: read embedded index.html: " + err.Error())
+	}
+	indexBytes := []byte(strings.Replace(string(rawIndex), "__SPINDLE_TOKEN__", s.authToken, 1))
+
+	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
 		_, _ = w.Write(indexBytes)
 	})
 
-	mux.HandleFunc("GET /api/state", s.handleState)
-	mux.HandleFunc("GET /api/events", s.handleEvents)
-	mux.HandleFunc("GET /api/config", s.handleGetConfig)
-	mux.HandleFunc("PUT /api/config", s.handleUpdateConfig)
-	mux.HandleFunc("POST /api/providers", s.handleUpsertProvider)
-	mux.HandleFunc("DELETE /api/providers/{id}", s.handleDeleteProvider)
-	mux.HandleFunc("POST /api/providers/{id}/detect", s.handleDetectModels)
-	mux.HandleFunc("POST /api/providers/{id}/oauth/start", s.handleStartOAuth)
-	mux.HandleFunc("POST /api/chat", s.handleChat)
-	mux.HandleFunc("POST /api/cancel", s.handleCancel)
-	mux.HandleFunc("POST /api/sessions", s.handleNewSession)
-	mux.HandleFunc("POST /api/sessions/{id}/select", s.handleSelectSession)
-	mux.HandleFunc("POST /api/compact", s.handleCompact)
-	mux.HandleFunc("POST /api/model", s.handleModel)
-	mux.HandleFunc("GET /api/subagents/{id}", s.handleReadSubagent)
-	mux.HandleFunc("POST /api/subagents/{id}/steer", s.handleSteerSubagent)
-	mux.HandleFunc("POST /api/subagents/{id}/stop", s.handleStopSubagent)
-	mux.HandleFunc("PUT /api/memory/{target}", s.handleUpdateMemory)
+	apiMux := http.NewServeMux()
+	apiMux.HandleFunc("GET /api/state", s.handleState)
+	apiMux.HandleFunc("GET /api/events", s.handleEvents)
+	apiMux.HandleFunc("GET /api/config", s.handleGetConfig)
+	apiMux.HandleFunc("PUT /api/config", requireJSON(s.handleUpdateConfig))
+	apiMux.HandleFunc("POST /api/providers", requireJSON(s.handleUpsertProvider))
+	apiMux.HandleFunc("DELETE /api/providers/{id}", s.handleDeleteProvider)
+	apiMux.HandleFunc("POST /api/providers/{id}/detect", s.handleDetectModels)
+	apiMux.HandleFunc("POST /api/providers/{id}/oauth/start", s.handleStartOAuth)
+	apiMux.HandleFunc("POST /api/chat", requireJSON(s.handleChat))
+	apiMux.HandleFunc("POST /api/cancel", s.handleCancel)
+	apiMux.HandleFunc("POST /api/sessions", s.handleNewSession)
+	apiMux.HandleFunc("POST /api/sessions/{id}/select", s.handleSelectSession)
+	apiMux.HandleFunc("POST /api/compact", s.handleCompact)
+	apiMux.HandleFunc("POST /api/model", requireJSON(s.handleModel))
+	apiMux.HandleFunc("GET /api/subagents/{id}", s.handleReadSubagent)
+	apiMux.HandleFunc("POST /api/subagents/{id}/steer", requireJSON(s.handleSteerSubagent))
+	apiMux.HandleFunc("POST /api/subagents/{id}/stop", s.handleStopSubagent)
+	apiMux.HandleFunc("PUT /api/memory/{target}", requireJSON(s.handleUpdateMemory))
+
+	mux.Handle("/api/", s.protectAPI(apiMux))
 
 	return mux
 }
@@ -228,6 +293,14 @@ func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleNewSession(w http.ResponseWriter, r *http.Request) {
 	cfg := s.agent.Config()
+
+	s.turnMu.Lock()
+	defer s.turnMu.Unlock()
+	if s.streaming {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "cannot create session while turn is streaming"})
+		return
+	}
+
 	sess, err := s.sessions.Create(cfg.Provider, cfg.Model, "", "", "")
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
@@ -239,6 +312,14 @@ func (s *Server) handleNewSession(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleSelectSession(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+
+	s.turnMu.Lock()
+	defer s.turnMu.Unlock()
+	if s.streaming {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "cannot switch session while turn is streaming"})
+		return
+	}
+
 	sess, err := s.sessions.Load(id)
 	if err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
