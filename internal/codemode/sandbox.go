@@ -64,9 +64,18 @@ func ToolSpec(withSubagents bool) llm.ToolSpec {
 - subagents.stop(idOrName) -> cancels a running subagent`
 	}
 
-	desc := fmt.Sprintf(`Execute a short JavaScript snippet in a sandboxed JS runtime (top-level return supported; all host calls are synchronous).
-Use this single tool to read/edit files, run shell commands, search archived session history, manage persistent memory, and orchestrate background subagents.
-Process and filter verbose outputs inside JS and return only the compact result needed.
+	desc := fmt.Sprintf(`Execute a JavaScript snippet in a sandboxed JS runtime (top-level return supported; all host calls are synchronous).
+Use this single tool to chain multiple file reads/edits, searches, shell commands, history queries, memory updates, MCP calls, and subagent operations in ONE turn.
+Filter and aggregate verbose outputs inside JS and return only the compact structured result needed. Avoid one-by-one bash() turns when you can batch with read/grep/find/parallel.
+
+Example (batching in one call):
+  const files = find("*.go", "internal");
+  const [hits, status] = parallel([
+    { fn: "grep", args: ["SwitchSession", "internal"] },
+    { fn: "bash", args: ["git status --short"] }
+  ]);
+  const snippet = read("internal/agent/agent.go", { offset: 1, limit: 80 });
+  return { fileCount: files.length, hits: hits.slice(0, 15), status: status.stdout, snippet: snippet.content };
 
 Available globals:
 - read(path, {offset?, limit?}) -> {path, content, startLine, endLine, totalLines, truncated}

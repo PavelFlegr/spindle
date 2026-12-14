@@ -291,7 +291,10 @@ func (a *Agent) buildSystemPrompt() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "You are a concise, capable coding agent working in %s.\n", a.cfg.WorkDir)
 	b.WriteString("All actions go through the single `codemode` JavaScript tool (files, bash, memory, full-history search, MCP, and background subagents).\n")
-	b.WriteString("Prefer batching multiple reads/searches inside one `codemode` snippet and returning only the filtered result.\n")
+	b.WriteString("IMPORTANT — use `codemode` as a programmable batch runtime, NOT as a one-command-per-turn bash wrapper:\n")
+	b.WriteString("- Chain multiple `find`, `grep`, `read`, `edit`, and `bash` calls in a SINGLE JS snippet, filter/aggregate outputs in JS, and `return` only the compact summary you need.\n")
+	b.WriteString("- Use `read`/`ls`/`find`/`grep`/`edit` for file inspection and edits instead of shelling out to `cat`/`ls`/`grep`/`sed`; reserve `bash` for builds, tests, git, and external CLIs.\n")
+	b.WriteString("- Use `parallel([...])` to run independent reads, greps, or commands concurrently in one turn.\n")
 	b.WriteString("For parallel or long-running work, spawn a background subagent with `subagents.spawn(name, prompt)` so you can keep talking to the user, and steer it anytime with `subagents.steer(name, msg)`.\n")
 	b.WriteString("When older session turns are truncated, a `[COMPACTION NOTICE]` appears at the start of the active transcript — use `history.search(query)` or `history.get(start, end)` to inspect the full uncompacted log before assuming prior details.\n\n")
 	if a.mcpMgr != nil {
