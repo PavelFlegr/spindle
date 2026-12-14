@@ -176,6 +176,7 @@ func parseOpenAISSE(r io.Reader, onEvent func(StreamEvent)) (Response, error) {
 	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 
 	var textBuf strings.Builder
+	var thinkingBuf strings.Builder
 	var usage Usage
 	builders := make(map[int]*toolCallBuilder)
 	completed := false
@@ -198,8 +199,10 @@ func parseOpenAISSE(r io.Reader, onEvent func(StreamEvent)) (Response, error) {
 			Choices []struct {
 				FinishReason string `json:"finish_reason"`
 				Delta        struct {
-					Content   string `json:"content"`
-					ToolCalls []struct {
+					Content          string `json:"content"`
+					ReasoningContent string `json:"reasoning_content"`
+					Reasoning        string `json:"reasoning"`
+					ToolCalls        []struct {
 						Index    int    `json:"index"`
 						ID       string `json:"id"`
 						Function struct {
@@ -241,6 +244,16 @@ func parseOpenAISSE(r io.Reader, onEvent func(StreamEvent)) (Response, error) {
 			completed = true
 		}
 		delta := chunk.Choices[0].Delta
+		reasonDelta := delta.ReasoningContent
+		if reasonDelta == "" {
+			reasonDelta = delta.Reasoning
+		}
+		if reasonDelta != "" {
+			thinkingBuf.WriteString(reasonDelta)
+			if onEvent != nil {
+				onEvent(StreamEvent{ThinkingDelta: reasonDelta})
+			}
+		}
 		if delta.Content != "" {
 			textBuf.WriteString(delta.Content)
 			if onEvent != nil {
@@ -273,8 +286,9 @@ func parseOpenAISSE(r io.Reader, onEvent func(StreamEvent)) (Response, error) {
 	}
 
 	msg := Message{
-		Role:    RoleAssistant,
-		Content: textBuf.String(),
+		Role:     RoleAssistant,
+		Content:  textBuf.String(),
+		Thinking: strings.TrimSpace(thinkingBuf.String()),
 	}
 	indices := make([]int, 0, len(builders))
 	for idx := range builders {

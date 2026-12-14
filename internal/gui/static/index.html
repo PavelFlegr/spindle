@@ -238,6 +238,25 @@
     }
     @keyframes blink { 0%, 50% { opacity: 1; } 51%, 100% { opacity: 0; } }
 
+    /* Thinking block */
+    details.think-card {
+      background: rgba(122, 162, 247, 0.04); border: 1px solid var(--border);
+      border-radius: 10px; overflow: hidden; font-size: 12.5px;
+    }
+    details.think-card summary {
+      padding: 6px 11px; cursor: pointer; color: var(--text-dim);
+      font-size: 12px; display: flex; align-items: center; gap: 7px;
+      list-style: none; user-select: none;
+    }
+    details.think-card summary:hover { color: var(--text-muted); background: rgba(255,255,255,0.02); }
+    details.think-card summary::-webkit-details-marker { display: none; }
+    .think-body {
+      border-top: 1px solid var(--border); padding: 9px 12px;
+      color: var(--text-muted); font-size: 12.5px; line-height: 1.55;
+      white-space: pre-wrap; word-break: break-word;
+      max-height: 280px; overflow-y: auto;
+    }
+
     /* Codemode card */
     details.tool-card {
       background: var(--bg-card); border: 1px solid var(--border); border-radius: 10px;
@@ -702,8 +721,7 @@ function apiFetch(url, opts = {}) {
 
 let state = null;
 let cfgState = null;
-let streamingText = "";
-let activeTools = [];
+let liveBlocks = [];
 let selectedSubagentId = null;
 let toastTimer = null;
 
@@ -888,7 +906,7 @@ function renderTranscript() {
   const stats = (state && state.session && state.session.stats) || {};
   const wrap = $("transcript");
 
-  if (entries.length === 0 && !streamingText && activeTools.length === 0) {
+  if (entries.length === 0 && liveBlocks.length === 0 && !(state && state.streaming)) {
     wrap.innerHTML = `
       <div class="empty-state">
         <svg class="empty-logo" viewBox="0 0 128 128">
@@ -931,6 +949,17 @@ function renderTranscript() {
       html += `<div class="msg user"><div class="bubble">${escapeHTML(m.content)}</div></div>`;
     } else if (m.role === "assistant") {
       let inner = "";
+      if (m.thinking) {
+        const tPreview = (m.thinking.trim().split("\n")[0] || "Thinking").slice(0, 80);
+        inner += `
+          <details class="think-card">
+            <summary>
+              <span class="badge">thinking</span>
+              <span class="tool-preview">${escapeHTML(tPreview)}</span>
+            </summary>
+            <div class="think-body">${escapeHTML(m.thinking)}</div>
+          </details>`;
+      }
       if (m.content) inner += `<div class="prose">${renderMarkdown(m.content)}</div>`;
       if (m.tool_calls && m.tool_calls.length) {
         for (const tc of m.tool_calls) {
@@ -957,29 +986,42 @@ function renderTranscript() {
     }
   }
 
-  if (streamingText || activeTools.length || (state && state.streaming)) {
+  if (liveBlocks.length > 0 || (state && state.streaming)) {
     let live = "";
-    if (streamingText) {
-      live += `<div class="prose">${renderMarkdown(streamingText)}<span class="stream-cursor"></span></div>`;
+    for (let i = 0; i < liveBlocks.length; i++) {
+      const b = liveBlocks[i];
+      const isLast = i === liveBlocks.length - 1;
+      if (b.kind === "thinking") {
+        const tPreview = (b.text.trim().split("\n")[0] || "Thinking…").slice(0, 80);
+        live += `
+          <details class="think-card" ${isLast ? "open" : ""}>
+            <summary>
+              <span class="badge ${isLast ? 'run' : ''}">${isLast ? 'thinking…' : 'thinking'}</span>
+              <span class="tool-preview">${escapeHTML(tPreview)}</span>
+            </summary>
+            <div class="think-body">${escapeHTML(b.text)}${isLast ? '<span class="stream-cursor"></span>' : ''}</div>
+          </details>`;
+      } else if (b.kind === "text") {
+        live += `<div class="prose">${renderMarkdown(b.text)}${isLast ? '<span class="stream-cursor"></span>' : ''}</div>`;
+      } else if (b.kind === "tool") {
+        const preview = (b.code.trim().split("\n")[0] || "running…").slice(0, 84);
+        const badgeCls = b.done ? (b.isError ? "err" : "") : "run";
+        const badgeTxt = b.done ? (b.isError ? "error" : "codemode") : "running…";
+        live += `
+          <details class="tool-card ${b.isError ? 'error' : ''}" ${b.done ? "" : "open"}>
+            <summary>
+              <span class="badge ${badgeCls}">${badgeTxt}</span>
+              <span class="tool-preview">${escapeHTML(preview)}</span>
+            </summary>
+            <div class="tool-body">
+              <div class="tool-label">JavaScript</div>
+              <pre>${escapeHTML(b.code)}</pre>
+              ${b.output ? `<div class="tool-label">Output</div><pre style="color:${b.isError ? 'var(--red)' : 'var(--green)'}">${escapeHTML(b.output)}</pre>` : ""}
+            </div>
+          </details>`;
+      }
     }
-    for (const t of activeTools) {
-      const preview = (t.code.trim().split("\n")[0] || "running…").slice(0, 84);
-      const badgeCls = t.done ? (t.isError ? "err" : "") : "run";
-      const badgeTxt = t.done ? (t.isError ? "error" : "codemode") : "running…";
-      live += `
-        <details class="tool-card ${t.isError ? 'error' : ''}" open>
-          <summary>
-            <span class="badge ${badgeCls}">${badgeTxt}</span>
-            <span class="tool-preview">${escapeHTML(preview)}</span>
-          </summary>
-          <div class="tool-body">
-            <div class="tool-label">JavaScript</div>
-            <pre>${escapeHTML(t.code)}</pre>
-            ${t.output ? `<div class="tool-label">Output</div><pre style="color:${t.isError ? 'var(--red)' : 'var(--green)'}">${escapeHTML(t.output)}</pre>` : ""}
-          </div>
-        </details>`;
-    }
-    if (!streamingText && activeTools.length === 0) {
+    if (liveBlocks.length === 0) {
       live = `<div class="prose" style="color:var(--text-dim);">Thinking<span class="stream-cursor"></span></div>`;
     }
     html += `<div class="msg assistant">${live}</div>`;
@@ -1013,8 +1055,7 @@ async function sendMessage() {
   if (!text) return;
   input.value = "";
   autoGrow(input);
-  streamingText = "";
-  activeTools = [];
+  liveBlocks = [];
   state.streaming = true;
   state.session.entries.push({ index: state.session.entries.length, message: { role: "user", content: text } });
   renderAll();
@@ -1038,8 +1079,7 @@ async function selectSession(id) {
     showToast(d.error || "Failed to switch session", true);
     return;
   }
-  streamingText = "";
-  activeTools = [];
+  liveBlocks = [];
   await fetchState();
 }
 
@@ -1424,37 +1464,54 @@ function connectSSE() {
   es.onmessage = async (msg) => {
     const ev = JSON.parse(msg.data);
     switch (ev.type) {
-      case "text_delta":
-        streamingText += ev.text;
+      case "thinking_delta": {
+        const last = liveBlocks[liveBlocks.length - 1];
+        if (last && last.kind === "thinking") last.text += ev.text;
+        else liveBlocks.push({ kind: "thinking", text: ev.text });
         renderTranscript();
         break;
+      }
+      case "text_delta": {
+        const last = liveBlocks[liveBlocks.length - 1];
+        if (last && last.kind === "text") last.text += ev.text;
+        else liveBlocks.push({ kind: "text", text: ev.text });
+        renderTranscript();
+        break;
+      }
       case "tool_start":
-        activeTools.push({ id: ev.tool_call_id, code: ev.code || "", output: "", done: false, isError: false });
+        liveBlocks.push({ kind: "tool", id: ev.tool_call_id, code: ev.code || "", output: "", done: false, isError: false });
         renderTranscript();
         break;
       case "tool_end": {
-        const t = activeTools.find(x => x.id === ev.tool_call_id);
+        const t = liveBlocks.find(x => x.kind === "tool" && x.id === ev.tool_call_id);
         if (t) { t.output = ev.output || ""; t.done = true; t.isError = !!ev.is_error; }
         renderTranscript();
         break;
       }
       case "error":
         showToast(ev.text || "Agent error", true);
-        streamingText = "";
-        activeTools = [];
+        liveBlocks = [];
         await fetchState();
         break;
       case "compacted":
         showToast(`Compacted ${ev.archived || 0} older messages`);
-        await fetchState();
+        if (!(state && state.streaming)) await fetchState();
         break;
       case "turn_done":
-        streamingText = "";
-        activeTools = [];
+        liveBlocks = [];
         await fetchState();
         break;
       case "subagent_update":
-        await fetchState();
+        if (state && state.streaming) {
+          const stRes = await apiFetch("/api/state");
+          if (stRes.ok) {
+            const fresh = await stRes.json();
+            state.subagents = fresh.subagents || [];
+            renderAll();
+          }
+        } else {
+          await fetchState();
+        }
         if (selectedSubagentId) await refreshSubagentDrawer();
         break;
     }
@@ -1473,7 +1530,7 @@ async function createNewSession() {
     showToast(d.error || "Failed to create session", true);
     return;
   }
-  streamingText = ""; activeTools = [];
+  liveBlocks = [];
   await fetchState();
   $("promptInput").focus();
 }

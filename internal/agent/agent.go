@@ -21,6 +21,7 @@ type EventType string
 
 const (
 	EventTextDelta      EventType = "text_delta"
+	EventThinkingDelta  EventType = "thinking_delta"
 	EventToolStart      EventType = "tool_start"
 	EventToolEnd        EventType = "tool_end"
 	EventCompacted      EventType = "compacted"
@@ -396,6 +397,9 @@ func (a *Agent) runLoop(ctx context.Context, turn turnSnapshot, emit func(Event)
 		}
 
 		resp, err := prov.Stream(ctx, req, func(se llm.StreamEvent) {
+			if se.ThinkingDelta != "" {
+				emit(Event{Type: EventThinkingDelta, Text: se.ThinkingDelta})
+			}
 			if se.TextDelta != "" {
 				emit(Event{Type: EventTextDelta, Text: se.TextDelta})
 			}

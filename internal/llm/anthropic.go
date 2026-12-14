@@ -233,6 +233,7 @@ func parseAnthropicSSE(r io.Reader, onEvent func(StreamEvent)) (Response, error)
 	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 
 	var textBuf strings.Builder
+	var thinkingBuf strings.Builder
 	var usage Usage
 	builders := make(map[int]*toolCallBuilder)
 	var toolOrder []int
@@ -262,6 +263,7 @@ func parseAnthropicSSE(r io.Reader, onEvent func(StreamEvent)) (Response, error)
 			Delta *struct {
 				Type        string `json:"type"`
 				Text        string `json:"text"`
+				Thinking    string `json:"thinking"`
 				PartialJSON string `json:"partial_json"`
 				StopReason  string `json:"stop_reason"`
 			} `json:"delta"`
@@ -301,6 +303,13 @@ func parseAnthropicSSE(r io.Reader, onEvent func(StreamEvent)) (Response, error)
 				continue
 			}
 			switch ev.Delta.Type {
+			case "thinking_delta":
+				if ev.Delta.Thinking != "" {
+					thinkingBuf.WriteString(ev.Delta.Thinking)
+					if onEvent != nil {
+						onEvent(StreamEvent{ThinkingDelta: ev.Delta.Thinking})
+					}
+				}
 			case "text_delta":
 				textBuf.WriteString(ev.Delta.Text)
 				if onEvent != nil && ev.Delta.Text != "" {
@@ -331,8 +340,9 @@ func parseAnthropicSSE(r io.Reader, onEvent func(StreamEvent)) (Response, error)
 	}
 
 	msg := Message{
-		Role:    RoleAssistant,
-		Content: textBuf.String(),
+		Role:     RoleAssistant,
+		Content:  textBuf.String(),
+		Thinking: strings.TrimSpace(thinkingBuf.String()),
 	}
 	for _, idx := range toolOrder {
 		b := builders[idx]

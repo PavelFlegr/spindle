@@ -35,15 +35,21 @@ func NewCodexClient(baseURL, apiKey string) *CodexClient {
 
 func (c *CodexClient) Name() string { return "openai-codex" }
 
+type codexReasoning struct {
+	Effort  string `json:"effort,omitempty"`
+	Summary string `json:"summary,omitempty"`
+}
+
 type codexRequest struct {
-	Model             string      `json:"model"`
-	Instructions      string      `json:"instructions"`
-	Input             []any       `json:"input"`
-	Tools             []codexTool `json:"tools,omitempty"`
-	ToolChoice        string      `json:"tool_choice,omitempty"`
-	ParallelToolCalls bool        `json:"parallel_tool_calls,omitempty"`
-	Store             bool        `json:"store"`
-	Stream            bool        `json:"stream"`
+	Model             string          `json:"model"`
+	Instructions      string          `json:"instructions"`
+	Input             []any           `json:"input"`
+	Tools             []codexTool     `json:"tools,omitempty"`
+	ToolChoice        string          `json:"tool_choice,omitempty"`
+	ParallelToolCalls bool            `json:"parallel_tool_calls,omitempty"`
+	Reasoning         *codexReasoning `json:"reasoning,omitempty"`
+	Store             bool            `json:"store"`
+	Stream            bool            `json:"stream"`
 }
 
 type codexTool struct {
@@ -78,8 +84,12 @@ func (c *CodexClient) Stream(ctx context.Context, req Request, onEvent func(Stre
 		Tools:             toCodexTools(req.Tools),
 		ToolChoice:        "auto",
 		ParallelToolCalls: true,
-		Store:             false,
-		Stream:            true,
+		Reasoning: &codexReasoning{
+			Effort:  "medium",
+			Summary: "auto",
+		},
+		Store:  false,
+		Stream: true,
 	}
 
 	body, err := json.Marshal(payload)
@@ -183,6 +193,7 @@ func parseCodexSSE(r io.Reader, onEvent func(StreamEvent)) (Response, error) {
 	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 
 	var textBuf strings.Builder
+	var thinkingBuf strings.Builder
 	var usage Usage
 	byItemID := make(map[string]*toolCallBuilder)
 	var itemOrder []string
@@ -208,6 +219,10 @@ func parseCodexSSE(r io.Reader, onEvent func(StreamEvent)) (Response, error) {
 				CallID    string `json:"call_id"`
 				Name      string `json:"name"`
 				Arguments string `json:"arguments"`
+				Content   []struct {
+					Type string `json:"type"`
+					Text string `json:"text"`
+				} `json:"content"`
 			} `json:"item"`
 			Response *struct {
 				IncompleteDetails *struct {
@@ -250,6 +265,20 @@ func parseCodexSSE(r io.Reader, onEvent func(StreamEvent)) (Response, error) {
 				reason = ev.Response.IncompleteDetails.Reason
 			}
 			return Response{}, fmt.Errorf("openai-codex stream incomplete: %s", reason)
+		case "response.reasoning_summary_part.added":
+			if thinkingBuf.Len() > 0 {
+				thinkingBuf.WriteString("\n\n")
+				if onEvent != nil {
+					onEvent(StreamEvent{ThinkingDelta: "\n\n"})
+				}
+			}
+		case "response.reasoning_summary_text.delta":
+			if ev.Delta != "" {
+				thinkingBuf.WriteString(ev.Delta)
+				if onEvent != nil {
+					onEvent(StreamEvent{ThinkingDelta: ev.Delta})
+				}
+			}
 		case "response.output_text.delta":
 			if ev.Delta != "" {
 				textBuf.WriteString(ev.Delta)
@@ -276,6 +305,16 @@ func parseCodexSSE(r io.Reader, onEvent func(StreamEvent)) (Response, error) {
 				b.args.WriteString(ev.Delta)
 			}
 		case "response.output_item.done":
+			if ev.Item != nil && ev.Item.Type == "message" && textBuf.Len() == 0 {
+				for _, part := range ev.Item.Content {
+					if part.Text != "" {
+						textBuf.WriteString(part.Text)
+						if onEvent != nil {
+							onEvent(StreamEvent{TextDelta: part.Text})
+						}
+					}
+				}
+			}
 			if ev.Item != nil && ev.Item.Type == "function_call" {
 				key := ev.Item.ID
 				if key == "" {
@@ -319,8 +358,9 @@ func parseCodexSSE(r io.Reader, onEvent func(StreamEvent)) (Response, error) {
 	}
 
 	msg := Message{
-		Role:    RoleAssistant,
-		Content: textBuf.String(),
+		Role:     RoleAssistant,
+		Content:  textBuf.String(),
+		Thinking: strings.TrimSpace(thinkingBuf.String()),
 	}
 	for _, key := range itemOrder {
 		b := byItemID[key]

@@ -29,6 +29,7 @@ func TestCodexClientStreamsTextAndToolCall(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"Inspecting files first.\"}\n\n")
 		fmt.Fprint(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Checking \"}\n\n")
 		fmt.Fprint(w, "data: {\"type\":\"response.output_item.added\",\"item\":{\"id\":\"item_1\",\"type\":\"function_call\",\"call_id\":\"call_9\",\"name\":\"codemode\"}}\n\n")
 		fmt.Fprint(w, "data: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"item_1\",\"delta\":\"{\\\"code\\\":\\\"return 1\\\"}\"}\n\n")
@@ -38,15 +39,20 @@ func TestCodexClientStreamsTextAndToolCall(t *testing.T) {
 
 	c := NewCodexClient(srv.URL, fakeJWT)
 	var streamed strings.Builder
+	var thinking strings.Builder
 	resp, err := c.Stream(context.Background(), Request{
 		Model:    "gpt-5.4",
 		System:   "sys",
 		Messages: []Message{{Role: RoleUser, Content: "hi"}},
 	}, func(ev StreamEvent) {
 		streamed.WriteString(ev.TextDelta)
+		thinking.WriteString(ev.ThinkingDelta)
 	})
 	if err != nil {
 		t.Fatalf("Stream: %v", err)
+	}
+	if thinking.String() != "Inspecting files first." || resp.Message.Thinking != "Inspecting files first." {
+		t.Fatalf("unexpected thinking: streamed=%q msg=%q", thinking.String(), resp.Message.Thinking)
 	}
 	if streamed.String() != "Checking " || resp.Message.Content != "Checking " {
 		t.Fatalf("unexpected text: %q", resp.Message.Content)

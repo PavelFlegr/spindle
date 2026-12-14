@@ -26,6 +26,7 @@ type ToolCall struct {
 type Message struct {
 	Role       Role       `json:"role"`
 	Content    string     `json:"content,omitempty"`
+	Thinking   string     `json:"thinking,omitempty"`
 	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
 	ToolCallID string     `json:"tool_call_id,omitempty"`
 	ToolName   string     `json:"tool_name,omitempty"`
@@ -69,8 +70,9 @@ type Request struct {
 
 // StreamEvent is emitted incrementally while a provider streams a response.
 type StreamEvent struct {
-	TextDelta string
-	Usage     *Usage
+	TextDelta     string
+	ThinkingDelta string
+	Usage         *Usage
 }
 
 // Response is the assembled assistant message and usage returned when streaming completes.
