@@ -186,6 +186,7 @@ func parseCodexSSE(r io.Reader, onEvent func(StreamEvent)) (Response, error) {
 	var usage Usage
 	byItemID := make(map[string]*toolCallBuilder)
 	var itemOrder []string
+	completed := false
 
 	for scanner.Scan() {
 		line := scanner.Text()
@@ -209,6 +210,12 @@ func parseCodexSSE(r io.Reader, onEvent func(StreamEvent)) (Response, error) {
 				Arguments string `json:"arguments"`
 			} `json:"item"`
 			Response *struct {
+				IncompleteDetails *struct {
+					Reason string `json:"reason"`
+				} `json:"incomplete_details"`
+				Error *struct {
+					Message string `json:"message"`
+				} `json:"error"`
 				Usage *struct {
 					InputTokens        int `json:"input_tokens"`
 					OutputTokens       int `json:"output_tokens"`
@@ -227,9 +234,22 @@ func parseCodexSSE(r io.Reader, onEvent func(StreamEvent)) (Response, error) {
 
 		switch ev.Type {
 		case "error", "response.failed":
+			msg := ""
 			if ev.Error != nil && ev.Error.Message != "" {
-				return Response{}, fmt.Errorf("openai-codex stream error: %s", ev.Error.Message)
+				msg = ev.Error.Message
+			} else if ev.Response != nil && ev.Response.Error != nil && ev.Response.Error.Message != "" {
+				msg = ev.Response.Error.Message
 			}
+			if msg == "" {
+				msg = ev.Type
+			}
+			return Response{}, fmt.Errorf("openai-codex stream error: %s", msg)
+		case "response.incomplete":
+			reason := "incomplete response"
+			if ev.Response != nil && ev.Response.IncompleteDetails != nil && ev.Response.IncompleteDetails.Reason != "" {
+				reason = ev.Response.IncompleteDetails.Reason
+			}
+			return Response{}, fmt.Errorf("openai-codex stream incomplete: %s", reason)
 		case "response.output_text.delta":
 			if ev.Delta != "" {
 				textBuf.WriteString(ev.Delta)
@@ -278,9 +298,11 @@ func parseCodexSSE(r io.Reader, onEvent func(StreamEvent)) (Response, error) {
 				}
 			}
 		case "response.completed":
+			completed = true
 			if ev.Response != nil && ev.Response.Usage != nil {
 				u := ev.Response.Usage
 				usage.InputTokens = u.InputTokens
+				usage.PromptTokens = u.InputTokens
 				usage.OutputTokens = u.OutputTokens
 				if u.InputTokensDetails != nil {
 					usage.CacheReadTokens = u.InputTokensDetails.CachedTokens
@@ -291,6 +313,9 @@ func parseCodexSSE(r io.Reader, onEvent func(StreamEvent)) (Response, error) {
 
 	if err := scanner.Err(); err != nil {
 		return Response{}, fmt.Errorf("openai-codex: read stream: %w", err)
+	}
+	if !completed {
+		return Response{}, fmt.Errorf("openai-codex: stream ended before response.completed")
 	}
 
 	msg := Message{

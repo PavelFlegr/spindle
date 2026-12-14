@@ -41,10 +41,21 @@ type ToolSpec struct {
 
 // Usage tracks token counts reported by the provider.
 type Usage struct {
+	// PromptTokens is the normalized total prompt token count (including cached tokens).
+	PromptTokens     int `json:"prompt_tokens,omitempty"`
 	InputTokens      int `json:"input_tokens,omitempty"`
 	OutputTokens     int `json:"output_tokens,omitempty"`
 	CacheWriteTokens int `json:"cache_creation_input_tokens,omitempty"`
 	CacheReadTokens  int `json:"cache_read_input_tokens,omitempty"`
+}
+
+// TotalPromptTokens returns the normalized prompt token count, falling back to
+// InputTokens + CacheWriteTokens + CacheReadTokens when PromptTokens is unset.
+func (u Usage) TotalPromptTokens() int {
+	if u.PromptTokens > 0 {
+		return u.PromptTokens
+	}
+	return u.InputTokens + u.CacheWriteTokens + u.CacheReadTokens
 }
 
 // Request is a single streaming completion request.

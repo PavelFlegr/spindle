@@ -3,12 +3,78 @@ package llm
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/PavelFlegr/spindle/internal/config"
 	"github.com/PavelFlegr/spindle/internal/oauth"
 )
+
+var oauthPersistMu sync.Mutex
+
+// ResolveProviderToken returns a valid bearer/API token for p, refreshing expired OAuth
+// tokens and persisting updated credentials back to config.json without clobbering other fields.
+func ResolveProviderToken(ctx context.Context, p *config.ProviderConfig) (string, error) {
+	if p == nil {
+		return "", fmt.Errorf("missing provider config")
+	}
+	if p.AuthType != "oauth" {
+		return p.EffectiveToken(), nil
+	}
+
+	access := strings.TrimSpace(p.OAuthAccessToken)
+	refresh := strings.TrimSpace(p.OAuthRefreshToken)
+	now := time.Now().Unix()
+	if access != "" && (p.OAuthExpiresAt == 0 || p.OAuthExpiresAt-60 > now) {
+		return access, nil
+	}
+	if refresh == "" {
+		if access != "" {
+			return access, nil
+		}
+		return "", fmt.Errorf("provider %q is not signed in via OAuth (open Settings to sign in)", p.ID)
+	}
+
+	tok, err := oauth.RefreshToken(ctx, *p)
+	if err != nil {
+		return "", err
+	}
+	p.OAuthAccessToken = tok.AccessToken
+	if tok.RefreshToken != "" {
+		p.OAuthRefreshToken = tok.RefreshToken
+	}
+	if tok.ExpiresIn > 0 {
+		p.OAuthExpiresAt = time.Now().Unix() + tok.ExpiresIn
+	}
+	persistRefreshedOAuthToken(*p)
+	return p.OAuthAccessToken, nil
+}
+
+func persistRefreshedOAuthToken(updated config.ProviderConfig) {
+	id := strings.ToLower(strings.TrimSpace(updated.ID))
+	if id == "" {
+		return
+	}
+	oauthPersistMu.Lock()
+	defer oauthPersistMu.Unlock()
+
+	loaded, err := config.Load()
+	if err != nil {
+		return
+	}
+	for i := range loaded.Providers {
+		if strings.ToLower(strings.TrimSpace(loaded.Providers[i].ID)) == id {
+			loaded.Providers[i].OAuthAccessToken = updated.OAuthAccessToken
+			if updated.OAuthRefreshToken != "" {
+				loaded.Providers[i].OAuthRefreshToken = updated.OAuthRefreshToken
+			}
+			loaded.Providers[i].OAuthExpiresAt = updated.OAuthExpiresAt
+			_ = loaded.Save()
+			return
+		}
+	}
+}
 
 // NewProvider constructs the configured LLM provider (supporting dynamic endpoints and OAuth refresh).
 func NewProvider(cfg config.Config) (Provider, error) {
@@ -22,33 +88,7 @@ func NewProvider(cfg config.Config) (Provider, error) {
 		tokenSource = func(ctx context.Context) (string, error) {
 			mu.Lock()
 			defer mu.Unlock()
-			now := time.Now().Unix()
-			if cur.OAuthAccessToken != "" && (cur.OAuthExpiresAt == 0 || cur.OAuthExpiresAt-60 > now) {
-				return cur.OAuthAccessToken, nil
-			}
-			if cur.OAuthRefreshToken == "" {
-				if cur.OAuthAccessToken != "" {
-					return cur.OAuthAccessToken, nil
-				}
-				return "", fmt.Errorf("provider %q is not signed in via OAuth (open Settings to sign in)", cur.ID)
-			}
-			tok, err := oauth.RefreshToken(ctx, cur)
-			if err != nil {
-				return "", err
-			}
-			cur.OAuthAccessToken = tok.AccessToken
-			if tok.RefreshToken != "" {
-				cur.OAuthRefreshToken = tok.RefreshToken
-			}
-			if tok.ExpiresIn > 0 {
-				cur.OAuthExpiresAt = time.Now().Unix() + tok.ExpiresIn
-			}
-			// Persist refreshed token back to config.json if possible.
-			if loaded, err := config.Load(); err == nil {
-				loaded.UpsertProvider(cur)
-				_ = loaded.Save()
-			}
-			return cur.OAuthAccessToken, nil
+			return ResolveProviderToken(ctx, &cur)
 		}
 	}
 

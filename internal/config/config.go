@@ -174,6 +174,49 @@ type Config struct {
 	MCPServers         map[string]MCPServerConfig `json:"mcp_servers,omitempty"`
 }
 
+// Clone returns a deep copy of the Config, including all provider slices/maps and MCP server configs.
+func (c Config) Clone() Config {
+	out := c
+	if c.Providers != nil {
+		out.Providers = make([]ProviderConfig, len(c.Providers))
+		for i, p := range c.Providers {
+			p.Models = cloneStringSlice(p.Models)
+			p.Headers = cloneStringMap(p.Headers)
+			out.Providers[i] = p
+		}
+	}
+	if c.MCPServers != nil {
+		out.MCPServers = make(map[string]MCPServerConfig, len(c.MCPServers))
+		for name, s := range c.MCPServers {
+			s.Args = cloneStringSlice(s.Args)
+			s.Env = cloneStringMap(s.Env)
+			s.Headers = cloneStringMap(s.Headers)
+			out.MCPServers[name] = s
+		}
+	}
+	return out
+}
+
+func cloneStringSlice(src []string) []string {
+	if src == nil {
+		return nil
+	}
+	dst := make([]string, len(src))
+	copy(dst, src)
+	return dst
+}
+
+func cloneStringMap(src map[string]string) map[string]string {
+	if src == nil {
+		return nil
+	}
+	dst := make(map[string]string, len(src))
+	for k, v := range src {
+		dst[k] = v
+	}
+	return dst
+}
+
 // DefaultHomeDir returns ~/.spindle unless SPINDLE_HOME is set.
 func DefaultHomeDir() string {
 	if v := strings.TrimSpace(os.Getenv("SPINDLE_HOME")); v != "" {

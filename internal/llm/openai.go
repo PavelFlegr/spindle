@@ -178,6 +178,7 @@ func parseOpenAISSE(r io.Reader, onEvent func(StreamEvent)) (Response, error) {
 	var textBuf strings.Builder
 	var usage Usage
 	builders := make(map[int]*toolCallBuilder)
+	completed := false
 
 	for scanner.Scan() {
 		line := scanner.Text()
@@ -185,13 +186,18 @@ func parseOpenAISSE(r io.Reader, onEvent func(StreamEvent)) (Response, error) {
 			continue
 		}
 		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
-		if data == "" || data == "[DONE]" {
+		if data == "" {
+			continue
+		}
+		if data == "[DONE]" {
+			completed = true
 			continue
 		}
 
 		var chunk struct {
 			Choices []struct {
-				Delta struct {
+				FinishReason string `json:"finish_reason"`
+				Delta        struct {
 					Content   string `json:"content"`
 					ToolCalls []struct {
 						Index    int    `json:"index"`
@@ -204,8 +210,11 @@ func parseOpenAISSE(r io.Reader, onEvent func(StreamEvent)) (Response, error) {
 				} `json:"delta"`
 			} `json:"choices"`
 			Usage *struct {
-				PromptTokens     int `json:"prompt_tokens"`
-				CompletionTokens int `json:"completion_tokens"`
+				PromptTokens        int `json:"prompt_tokens"`
+				CompletionTokens    int `json:"completion_tokens"`
+				PromptTokensDetails *struct {
+					CachedTokens int `json:"cached_tokens"`
+				} `json:"prompt_tokens_details"`
 			} `json:"usage"`
 			Error *struct {
 				Message string `json:"message"`
@@ -219,10 +228,17 @@ func parseOpenAISSE(r io.Reader, onEvent func(StreamEvent)) (Response, error) {
 		}
 		if chunk.Usage != nil {
 			usage.InputTokens = chunk.Usage.PromptTokens
+			usage.PromptTokens = chunk.Usage.PromptTokens
 			usage.OutputTokens = chunk.Usage.CompletionTokens
+			if chunk.Usage.PromptTokensDetails != nil {
+				usage.CacheReadTokens = chunk.Usage.PromptTokensDetails.CachedTokens
+			}
 		}
 		if len(chunk.Choices) == 0 {
 			continue
+		}
+		if chunk.Choices[0].FinishReason != "" {
+			completed = true
 		}
 		delta := chunk.Choices[0].Delta
 		if delta.Content != "" {
@@ -251,6 +267,9 @@ func parseOpenAISSE(r io.Reader, onEvent func(StreamEvent)) (Response, error) {
 
 	if err := scanner.Err(); err != nil {
 		return Response{}, fmt.Errorf("openai: read stream: %w", err)
+	}
+	if !completed {
+		return Response{}, fmt.Errorf("openai: stream ended before completion")
 	}
 
 	msg := Message{

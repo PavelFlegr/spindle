@@ -236,6 +236,7 @@ func parseAnthropicSSE(r io.Reader, onEvent func(StreamEvent)) (Response, error)
 	var usage Usage
 	builders := make(map[int]*toolCallBuilder)
 	var toolOrder []int
+	completed := false
 
 	for scanner.Scan() {
 		line := scanner.Text()
@@ -262,6 +263,7 @@ func parseAnthropicSSE(r io.Reader, onEvent func(StreamEvent)) (Response, error)
 				Type        string `json:"type"`
 				Text        string `json:"text"`
 				PartialJSON string `json:"partial_json"`
+				StopReason  string `json:"stop_reason"`
 			} `json:"delta"`
 			Usage *Usage `json:"usage"`
 			Error *struct {
@@ -278,11 +280,13 @@ func parseAnthropicSSE(r io.Reader, onEvent func(StreamEvent)) (Response, error)
 			if ev.Error != nil {
 				return Response{}, fmt.Errorf("anthropic stream error (%s): %s", ev.Error.Type, ev.Error.Message)
 			}
+			return Response{}, fmt.Errorf("anthropic stream error")
 		case "message_start":
 			if ev.Message != nil {
 				usage.InputTokens += ev.Message.Usage.InputTokens
 				usage.CacheWriteTokens += ev.Message.Usage.CacheWriteTokens
 				usage.CacheReadTokens += ev.Message.Usage.CacheReadTokens
+				usage.PromptTokens = usage.InputTokens + usage.CacheWriteTokens + usage.CacheReadTokens
 			}
 		case "content_block_start":
 			if ev.ContentBlock != nil && ev.ContentBlock.Type == "tool_use" {
@@ -308,14 +312,22 @@ func parseAnthropicSSE(r io.Reader, onEvent func(StreamEvent)) (Response, error)
 				}
 			}
 		case "message_delta":
+			if ev.Delta != nil && ev.Delta.StopReason != "" {
+				completed = true
+			}
 			if ev.Usage != nil {
 				usage.OutputTokens = ev.Usage.OutputTokens
 			}
+		case "message_stop":
+			completed = true
 		}
 	}
 
 	if err := scanner.Err(); err != nil {
 		return Response{}, fmt.Errorf("anthropic: read stream: %w", err)
+	}
+	if !completed {
+		return Response{}, fmt.Errorf("anthropic: stream ended before completion")
 	}
 
 	msg := Message{

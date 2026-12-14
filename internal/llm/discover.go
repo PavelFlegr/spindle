@@ -50,7 +50,10 @@ func DiscoverModels(ctx context.Context, p config.ProviderConfig) ([]string, err
 		req.Header.Set(k, v)
 	}
 
-	tok := p.EffectiveToken()
+	tok, err := ResolveProviderToken(ctx, &p)
+	if err != nil {
+		return nil, err
+	}
 	switch p.Protocol {
 	case "anthropic":
 		req.Header.Set("anthropic-version", "2023-06-01")
