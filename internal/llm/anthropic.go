@@ -28,7 +28,7 @@ func NewAnthropicClient(baseURL, apiKey string) *AnthropicClient {
 	return &AnthropicClient{
 		BaseURL: strings.TrimRight(baseURL, "/"),
 		APIKey:  apiKey,
-		HTTP:    &http.Client{},
+		HTTP:    newStreamHTTPClient(),
 	}
 }
 
@@ -137,7 +137,10 @@ func (c *AnthropicClient) Stream(ctx context.Context, req Request, onEvent func(
 		return Response{}, fmt.Errorf("anthropic: HTTP %d: %s", httpResp.StatusCode, strings.TrimSpace(string(errBody)))
 	}
 
-	return parseAnthropicSSE(httpResp.Body, onEvent)
+	streamBody := newIdleTimeoutReader(ctx, httpResp.Body, defaultStreamIdleTimeout)
+	defer streamBody.Close()
+
+	return parseAnthropicSSE(streamBody, onEvent)
 }
 
 func toAnthropicTools(tools []ToolSpec) []anthropicTool {

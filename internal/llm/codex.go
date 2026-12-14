@@ -29,7 +29,7 @@ func NewCodexClient(baseURL, apiKey string) *CodexClient {
 	return &CodexClient{
 		BaseURL: strings.TrimRight(baseURL, "/"),
 		APIKey:  apiKey,
-		HTTP:    &http.Client{},
+		HTTP:    newStreamHTTPClient(),
 	}
 }
 
@@ -131,7 +131,10 @@ func (c *CodexClient) Stream(ctx context.Context, req Request, onEvent func(Stre
 		return Response{}, fmt.Errorf("openai-codex: HTTP %d: %s", httpResp.StatusCode, strings.TrimSpace(string(errBody)))
 	}
 
-	return parseCodexSSE(httpResp.Body, onEvent)
+	streamBody := newIdleTimeoutReader(ctx, httpResp.Body, defaultStreamIdleTimeout)
+	defer streamBody.Close()
+
+	return parseCodexSSE(streamBody, onEvent)
 }
 
 func toCodexTools(tools []ToolSpec) []codexTool {

@@ -29,7 +29,7 @@ func NewOpenAIClient(baseURL, apiKey string) *OpenAIClient {
 	return &OpenAIClient{
 		BaseURL: strings.TrimRight(baseURL, "/"),
 		APIKey:  apiKey,
-		HTTP:    &http.Client{},
+		HTTP:    newStreamHTTPClient(),
 	}
 }
 
@@ -119,7 +119,10 @@ func (c *OpenAIClient) Stream(ctx context.Context, req Request, onEvent func(Str
 		return Response{}, fmt.Errorf("openai: HTTP %d: %s", httpResp.StatusCode, strings.TrimSpace(string(errBody)))
 	}
 
-	return parseOpenAISSE(httpResp.Body, onEvent)
+	streamBody := newIdleTimeoutReader(ctx, httpResp.Body, defaultStreamIdleTimeout)
+	defer streamBody.Close()
+
+	return parseOpenAISSE(streamBody, onEvent)
 }
 
 func toOpenAITools(tools []ToolSpec) []openAITool {
