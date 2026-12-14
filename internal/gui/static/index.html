@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="spindle-token" content="__SPINDLE_TOKEN__" />
   <title>Spindle</title>
   <style>
     :root {
@@ -518,7 +519,7 @@
               <div class="model-list" id="modelList"></div>
               <div class="model-popover-footer">
                 <span>Enter any custom model ID</span>
-                <button class="icon-btn" style="padding:3px 7px;font-size:11.5px;" onclick="closeModelPopover(); openSettings();">Providers</button>
+                <button class="icon-btn" id="openProvidersBtn" type="button" style="padding:3px 7px;font-size:11.5px;">Providers</button>
               </div>
             </div>
             <div class="spacer"></div>
@@ -540,13 +541,13 @@
   </div>
 </div>
 
-<div class="backdrop" id="backdrop" onclick="closeDrawers()"></div>
+<div class="backdrop" id="backdrop" data-action="close-drawers"></div>
 
 <!-- Memory Drawer -->
 <div class="drawer" id="memoryDrawer">
   <div class="drawer-hdr">
     <strong>Persistent Memory</strong>
-    <button class="icon-btn" onclick="closeDrawers()">
+    <button class="icon-btn" type="button" data-action="close-drawers">
       <svg class="ic" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
     </button>
   </div>
@@ -557,7 +558,7 @@
       </div>
       <div class="bar-track"><div class="bar-fill" id="memBar" style="width:0%"></div></div>
       <textarea id="memText" placeholder="- Durable environment and project facts..."></textarea>
-      <div><button class="btn primary sm" onclick="saveMemory('memory')">Save MEMORY.md</button></div>
+      <div><button class="btn primary sm" id="saveMemoryBtn" type="button">Save MEMORY.md</button></div>
     </div>
     <div class="mem-box">
       <div style="display:flex;justify-content:space-between;font-size:12px;">
@@ -565,7 +566,7 @@
       </div>
       <div class="bar-track"><div class="bar-fill" id="userBar" style="width:0%"></div></div>
       <textarea id="userText" placeholder="- User preferences and workflow rules..."></textarea>
-      <div><button class="btn primary sm" onclick="saveMemory('user')">Save USER.md</button></div>
+      <div><button class="btn primary sm" id="saveUserMemoryBtn" type="button">Save USER.md</button></div>
     </div>
   </div>
 </div>
@@ -574,21 +575,21 @@
 <div class="drawer" id="settingsDrawer">
   <div class="drawer-hdr">
     <strong>Settings</strong>
-    <button class="icon-btn" onclick="closeDrawers()">
+    <button class="icon-btn" type="button" data-action="close-drawers">
       <svg class="ic" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
     </button>
   </div>
   <div class="drawer-body">
     <div class="settings-section">
       <span>Providers</span>
-      <button class="btn sm" onclick="openProviderForm(null)">+ Add Provider</button>
+      <button class="btn sm" id="addProviderBtn" type="button">+ Add Provider</button>
     </div>
 
     <div class="prov-form" id="provForm">
       <div class="preset-row">
-        <button class="btn sm" type="button" onclick="quickAddCodex()">+ OpenAI Codex (ChatGPT)</button>
-        <button class="btn sm" type="button" onclick="applyPreset('openai-compat')">OpenAI-Compatible</button>
-        <button class="btn sm" type="button" onclick="applyPreset('anthropic-compat')">Anthropic</button>
+        <button class="btn sm" id="quickAddCodexBtn" type="button">+ OpenAI Codex (ChatGPT)</button>
+        <button class="btn sm" type="button" data-preset="openai-compat">OpenAI-Compatible</button>
+        <button class="btn sm" type="button" data-preset="anthropic-compat">Anthropic</button>
       </div>
       <div class="field-grid">
         <div class="field"><label>ID (slug)</label><input id="pfID" placeholder="local-qwen" /></div>
@@ -597,7 +598,7 @@
       <div class="field-grid">
         <div class="field">
           <label>Protocol</label>
-          <select id="pfProtocol" onchange="toggleOAuthFields()">
+          <select id="pfProtocol">
             <option value="openai">OpenAI-compatible</option>
             <option value="openai-codex">OpenAI Codex (ChatGPT OAuth)</option>
             <option value="anthropic">Anthropic</option>
@@ -605,7 +606,7 @@
         </div>
         <div class="field">
           <label>Auth</label>
-          <select id="pfAuthType" onchange="toggleOAuthFields()">
+          <select id="pfAuthType">
             <option value="api_key">API Key</option>
             <option value="oauth">OAuth 2.0 (PKCE)</option>
             <option value="none">None (local)</option>
@@ -633,8 +634,8 @@
         <input id="pfAutoDetect" type="checkbox" style="width:auto;" /> Auto-detect models via GET /models
       </label>
       <div style="display:flex;gap:6px;">
-        <button class="btn primary sm" type="button" onclick="saveProviderForm()">Save Provider</button>
-        <button class="btn sm" type="button" onclick="closeProviderForm()">Cancel</button>
+        <button class="btn primary sm" id="saveProviderBtn" type="button">Save Provider</button>
+        <button class="btn sm" id="cancelProviderBtn" type="button">Cancel</button>
       </div>
     </div>
 
@@ -673,7 +674,7 @@
     </div>
     <div style="display:flex;gap:6px;align-items:center;">
       <button class="btn danger sm" id="subStopBtn">Stop</button>
-      <button class="icon-btn" onclick="closeDrawers()">
+      <button class="icon-btn" type="button" data-action="close-drawers">
         <svg class="ic" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
       </button>
     </div>
@@ -688,6 +689,17 @@
 <div class="toast" id="toast"></div>
 
 <script>
+const AUTH_TOKEN = (document.querySelector('meta[name="spindle-token"]') || {}).content || "";
+
+function apiFetch(url, opts = {}) {
+  const headers = new Headers(opts.headers || {});
+  headers.set("X-Spindle-Token", AUTH_TOKEN);
+  if (!headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json");
+  }
+  return fetch(url, { ...opts, headers });
+}
+
 let state = null;
 let cfgState = null;
 let streamingText = "";
@@ -740,7 +752,7 @@ function renderMarkdown(md) {
       const lang = (m && m[1] ? m[1].trim() : "code");
       const inner = m ? m[2] : part.slice(3, -3);
       return `<div class="code-block">
-        <div class="code-hdr"><span>${escapeHTML(lang)}</span><button class="copy-btn" onclick="copyCodeBlock(this)">Copy</button></div>
+        <div class="code-hdr"><span>${escapeHTML(lang)}</span><button class="copy-btn" type="button" data-action="copy-code">Copy</button></div>
         <pre><code>${escapeHTML(inner)}</code></pre>
       </div>`;
     }
@@ -800,7 +812,7 @@ function relTime(iso) {
 }
 
 async function fetchState() {
-  const [stRes, cfgRes] = await Promise.all([fetch("/api/state"), fetch("/api/config")]);
+  const [stRes, cfgRes] = await Promise.all([apiFetch("/api/state"), apiFetch("/api/config")]);
   state = await stRes.json();
   cfgState = await cfgRes.json();
   renderAll();
@@ -820,7 +832,7 @@ function renderSessionsList() {
   $("sessionList").innerHTML = filtered.length === 0
     ? `<div style="padding:6px 8px;color:var(--text-dim);font-size:12px;">No sessions</div>`
     : filtered.map(s => `
-      <div class="list-item ${s.id === state.session.meta.id ? 'active' : ''}" onclick="selectSession('${s.id}')">
+      <div class="list-item ${s.id === state.session.meta.id ? 'active' : ''}" data-action="select-session" data-id="${escapeHTML(s.id)}">
         <span class="list-title">${escapeHTML(s.title)}</span>
         <span class="list-meta">${relTime(s.updated_at)}</span>
       </div>
@@ -851,10 +863,10 @@ function renderAll() {
   $("subagentList").innerHTML = subs.length === 0
     ? `<div style="padding:6px 8px;color:var(--text-dim);font-size:12px;">No background subagents</div>`
     : subs.map(s => `
-      <div class="list-item" onclick="openSubagent('${s.id}')">
-        <span class="dot ${s.status}"></span>
+      <div class="list-item" data-action="open-subagent" data-id="${escapeHTML(s.id)}">
+        <span class="dot ${escapeHTML(s.status)}"></span>
         <span class="list-title">${escapeHTML(s.name)}</span>
-        <span class="list-meta">t${s.turns}</span>
+        <span class="list-meta">t${escapeHTML(String(s.turns))}</span>
       </div>
     `).join("");
 
@@ -993,7 +1005,7 @@ function updateSendButton() {
 
 async function sendMessage() {
   if (state && state.streaming) {
-    await fetch("/api/cancel", { method: "POST" });
+    await apiFetch("/api/cancel", { method: "POST" });
     return;
   }
   const input = $("promptInput");
@@ -1007,9 +1019,8 @@ async function sendMessage() {
   state.session.entries.push({ index: state.session.entries.length, message: { role: "user", content: text } });
   renderAll();
 
-  const res = await fetch("/api/chat", {
+  const res = await apiFetch("/api/chat", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ message: text })
   });
   if (!res.ok) {
@@ -1021,7 +1032,12 @@ async function sendMessage() {
 }
 
 async function selectSession(id) {
-  await fetch(`/api/sessions/${id}/select`, { method: "POST" });
+  const res = await apiFetch(`/api/sessions/${encodeURIComponent(id)}/select`, { method: "POST" });
+  if (!res.ok) {
+    const d = await res.json().catch(() => ({}));
+    showToast(d.error || "Failed to switch session", true);
+    return;
+  }
   streamingText = "";
   activeTools = [];
   await fetchState();
@@ -1073,7 +1089,7 @@ function renderModelList(filterText) {
       <span>${escapeHTML(p.name)}</span>
       <span style="display:inline-flex;align-items:center;gap:5px;">
         <span class="key-tag ${badge.ok ? '' : 'missing'}">${badge.text}</span>
-        <button class="icon-btn" style="padding:2px 4px;" title="Detect models from endpoint" onclick="event.stopPropagation(); detectProviderModels('${p.id}', true)">${REFRESH_ICON}</button>
+        <button class="icon-btn" type="button" style="padding:2px 4px;" title="Detect models from endpoint" data-action="detect-models" data-provider="${escapeHTML(p.id)}">${REFRESH_ICON}</button>
       </span>
     </div>`;
     if (matched.length === 0) {
@@ -1081,14 +1097,14 @@ function renderModelList(filterText) {
     }
     for (const id of matched) {
       const active = state && state.provider === p.id && state.model === id;
-      html += `<div class="model-opt ${active ? 'active' : ''}" onclick="pickModel('${escapeHTML(p.id)}', '${escapeHTML(id)}')">
+      html += `<div class="model-opt ${active ? 'active' : ''}" data-action="pick-model" data-provider="${escapeHTML(p.id)}" data-model="${escapeHTML(id)}">
         <div class="mid" style="color:${active ? 'var(--text)' : 'var(--text-muted)'}">${escapeHTML(id)}</div>
         <span style="color:var(--accent)">${active ? '✓' : ''}</span>
       </div>`;
     }
   }
   if (q) {
-    html += `<div class="model-opt" onclick="pickModel('', '${escapeHTML(filterText.trim())}')">
+    html += `<div class="model-opt" data-action="pick-model" data-provider="" data-model="${escapeHTML(filterText.trim())}">
       <div><div>Use custom model</div><div class="mid">${escapeHTML(filterText.trim())}</div></div>
       <span>↵</span>
     </div>`;
@@ -1098,9 +1114,8 @@ function renderModelList(filterText) {
 
 async function pickModel(provider, modelId) {
   closeModelPopover();
-  const res = await fetch("/api/model", {
+  const res = await apiFetch("/api/model", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ provider, model: modelId })
   });
   if (!res.ok) {
@@ -1126,9 +1141,8 @@ function toggleOAuthFields() {
 }
 
 async function quickAddCodex() {
-  const res = await fetch("/api/providers", {
+  const res = await apiFetch("/api/providers", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ id: "openai-codex", name: "OpenAI Codex (ChatGPT)", protocol: "openai-codex", auth_type: "oauth" })
   });
   if (!res.ok) return;
@@ -1205,9 +1219,8 @@ async function saveProviderForm() {
     models,
     auto_detect: $("pfAutoDetect").checked
   };
-  const res = await fetch("/api/providers", {
+  const res = await apiFetch("/api/providers", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload)
   });
   const data = await res.json();
@@ -1226,7 +1239,7 @@ async function saveProviderForm() {
 }
 
 async function deleteProvider(id) {
-  const res = await fetch(`/api/providers/${encodeURIComponent(id)}`, { method: "DELETE" });
+  const res = await apiFetch(`/api/providers/${encodeURIComponent(id)}`, { method: "DELETE" });
   if (!res.ok) return;
   await fetchState();
   populateSettingsForm();
@@ -1236,7 +1249,7 @@ async function deleteProvider(id) {
 async function detectProviderModels(id, fromPopover) {
   $("settingsMsg").style.color = "var(--text-muted)";
   $("settingsMsg").textContent = `Detecting models from ${id}…`;
-  const res = await fetch(`/api/providers/${encodeURIComponent(id)}/detect`, { method: "POST" });
+  const res = await apiFetch(`/api/providers/${encodeURIComponent(id)}/detect`, { method: "POST" });
   const data = await res.json();
   if (!res.ok) {
     showToast(data.error || "Model detection failed", true);
@@ -1259,7 +1272,7 @@ async function detectProviderModels(id, fromPopover) {
 async function startProviderOAuth(id) {
   $("settingsMsg").style.color = "var(--amber)";
   $("settingsMsg").textContent = `Opening browser for ${id} sign-in…`;
-  const res = await fetch(`/api/providers/${encodeURIComponent(id)}/oauth/start`, { method: "POST" });
+  const res = await apiFetch(`/api/providers/${encodeURIComponent(id)}/oauth/start`, { method: "POST" });
   const data = await res.json();
   if (!res.ok) {
     showToast(data.error || "OAuth sign-in failed", true);
@@ -1279,23 +1292,24 @@ function renderProviderCards() {
   $("providerCards").innerHTML = providers.map(p => {
     const badge = authBadgeInfo(p);
     const count = (p.models || []).length;
+    const pid = escapeHTML(p.id);
     return `<div class="prov-card">
       <div class="prov-top">
         <div>
           <strong>${escapeHTML(p.name)}</strong>
-          <span style="font-family:var(--mono);font-size:11px;color:var(--text-dim);margin-left:6px;">${escapeHTML(p.id)} · ${escapeHTML(p.protocol)}</span>
+          <span style="font-family:var(--mono);font-size:11px;color:var(--text-dim);margin-left:6px;">${pid} · ${escapeHTML(p.protocol)}</span>
         </div>
         <span class="key-tag ${badge.ok ? '' : 'missing'}">${badge.text}</span>
       </div>
       <div style="font-family:var(--mono);font-size:11px;color:var(--text-dim);overflow:hidden;text-overflow:ellipsis;">${escapeHTML(p.base_url || '(default)')} · ${count} model${count === 1 ? '' : 's'}</div>
       <div class="prov-actions">
         ${p.protocol === "openai-codex"
-          ? `<button class="btn sm primary" onclick="startProviderOAuth('${escapeHTML(p.id)}')">${p.has_auth ? 'Re-sign in' : 'Sign in with ChatGPT'}</button>
-             <button class="btn sm" onclick="detectProviderModels('${escapeHTML(p.id)}', false)">Detect Models</button>`
-          : `<button class="btn sm" onclick='openProviderForm(${JSON.stringify(p).replace(/'/g, "&#39;")})'>Edit</button>
-             <button class="btn sm" onclick="detectProviderModels('${escapeHTML(p.id)}', false)">Detect Models</button>
-             ${p.auth_type === "oauth" ? `<button class="btn sm primary" onclick="startProviderOAuth('${escapeHTML(p.id)}')">Sign in (OAuth)</button>` : ""}`}
-        <button class="btn sm danger" onclick="deleteProvider('${escapeHTML(p.id)}')">Delete</button>
+          ? `<button class="btn sm primary" type="button" data-action="oauth" data-id="${pid}">${p.has_auth ? 'Re-sign in' : 'Sign in with ChatGPT'}</button>
+             <button class="btn sm" type="button" data-action="detect" data-id="${pid}">Detect Models</button>`
+          : `<button class="btn sm" type="button" data-action="edit" data-id="${pid}">Edit</button>
+             <button class="btn sm" type="button" data-action="detect" data-id="${pid}">Detect Models</button>
+             ${p.auth_type === "oauth" ? `<button class="btn sm primary" type="button" data-action="oauth" data-id="${pid}">Sign in (OAuth)</button>` : ""}`}
+        <button class="btn sm danger" type="button" data-action="delete" data-id="${pid}">Delete</button>
       </div>
     </div>`;
   }).join("");
@@ -1343,9 +1357,8 @@ async function saveSettings() {
     mcp_servers: mcpServers
   };
 
-  const res = await fetch("/api/config", {
+  const res = await apiFetch("/api/config", {
     method: "PUT",
-    headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload)
   });
   const data = await res.json();
@@ -1363,9 +1376,8 @@ async function saveSettings() {
 
 async function saveMemory(target) {
   const raw = target === "memory" ? $("memText").value : $("userText").value;
-  const res = await fetch(`/api/memory/${target}`, {
+  const res = await apiFetch(`/api/memory/${encodeURIComponent(target)}`, {
     method: "PUT",
-    headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ raw })
   });
   const data = await res.json();
@@ -1391,7 +1403,7 @@ async function refreshSubagentDrawer() {
     $("subDrawerStatus").textContent = sub.status;
     $("subDrawerStatus").className = "badge" + (sub.status === "error" ? " err" : sub.status === "running" ? " run" : "");
   }
-  const res = await fetch(`/api/subagents/${selectedSubagentId}`);
+  const res = await apiFetch(`/api/subagents/${encodeURIComponent(selectedSubagentId)}`);
   if (!res.ok) return;
   const data = await res.json();
   const entries = data.entries || [];
@@ -1399,14 +1411,14 @@ async function refreshSubagentDrawer() {
     const m = e.message;
     const role = m.role.toUpperCase();
     return `<div style="border-bottom:1px solid var(--border);padding-bottom:9px;">
-      <div style="font-size:10.5px;font-weight:600;letter-spacing:0.05em;color:var(--text-dim);margin-bottom:4px;">${role}</div>
+      <div style="font-size:10.5px;font-weight:600;letter-spacing:0.05em;color:var(--text-dim);margin-bottom:4px;">${escapeHTML(role)}</div>
       <div style="white-space:pre-wrap;font-size:12.5px;color:var(--text-muted);">${escapeHTML(m.content || (m.tool_calls ? "[codemode]" : ""))}</div>
     </div>`;
   }).join("");
 }
 
 function connectSSE() {
-  const es = new EventSource("/api/events");
+  const es = new EventSource("/api/events?token=" + encodeURIComponent(AUTH_TOKEN));
   es.addEventListener("ready", () => $("sseDot").classList.remove("offline"));
   es.onerror = () => $("sseDot").classList.add("offline");
   es.onmessage = async (msg) => {
@@ -1455,7 +1467,12 @@ function autoGrow(el) {
 }
 
 async function createNewSession() {
-  await fetch("/api/sessions", { method: "POST" });
+  const res = await apiFetch("/api/sessions", { method: "POST" });
+  if (!res.ok) {
+    const d = await res.json().catch(() => ({}));
+    showToast(d.error || "Failed to create session", true);
+    return;
+  }
   streamingText = ""; activeTools = [];
   await fetchState();
   $("promptInput").focus();
@@ -1465,44 +1482,110 @@ async function sendSteer() {
   const msg = $("steerInput").value.trim();
   if (!msg || !selectedSubagentId) return;
   $("steerInput").value = "";
-  await fetch(`/api/subagents/${selectedSubagentId}/steer`, {
+  await apiFetch(`/api/subagents/${encodeURIComponent(selectedSubagentId)}/steer`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ message: msg })
   });
   showToast("Steering message sent");
   await refreshSubagentDrawer();
 }
 
-$("toggleSidebar").onclick = () => $("sidebar").classList.toggle("hidden");
-$("newSessionBtn").onclick = createNewSession;
+$("toggleSidebar").addEventListener("click", () => $("sidebar").classList.toggle("hidden"));
+$("newSessionBtn").addEventListener("click", createNewSession);
 $("sessionFilter").addEventListener("input", renderSessionsList);
-$("compactBtn").onclick = async () => {
-  const res = await fetch("/api/compact", { method: "POST" });
+$("compactBtn").addEventListener("click", async () => {
+  const res = await apiFetch("/api/compact", { method: "POST" });
   const data = await res.json();
   showToast(data.archived ? `Compacted ${data.archived} messages` : "Nothing to compact yet");
   await fetchState();
-};
-$("memoryBtn").onclick = () => openDrawer("memoryDrawer", "memoryBtn");
-$("settingsBtn").onclick = openSettings;
-$("saveSettingsBtn").onclick = saveSettings;
-$("sendBtn").onclick = sendMessage;
+});
+$("memoryBtn").addEventListener("click", () => openDrawer("memoryDrawer", "memoryBtn"));
+$("settingsBtn").addEventListener("click", openSettings);
+$("saveSettingsBtn").addEventListener("click", saveSettings);
+$("sendBtn").addEventListener("click", sendMessage);
 $("promptInput").addEventListener("input", e => autoGrow(e.target));
 $("promptInput").addEventListener("keydown", e => {
   if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendMessage(); }
 });
-$("steerBtn").onclick = sendSteer;
+$("steerBtn").addEventListener("click", sendSteer);
 $("steerInput").addEventListener("keydown", e => {
   if (e.key === "Enter") { e.preventDefault(); sendSteer(); }
 });
-$("subStopBtn").onclick = async () => {
+$("subStopBtn").addEventListener("click", async () => {
   if (!selectedSubagentId) return;
-  await fetch(`/api/subagents/${selectedSubagentId}/stop`, { method: "POST" });
+  await apiFetch(`/api/subagents/${encodeURIComponent(selectedSubagentId)}/stop`, { method: "POST" });
   showToast("Subagent stopped");
   await fetchState();
   await refreshSubagentDrawer();
-};
-$("modelPillBtn").onclick = (e) => {
+});
+$("openProvidersBtn").addEventListener("click", () => {
+  closeModelPopover();
+  openSettings();
+});
+document.querySelectorAll("[data-action='close-drawers']").forEach(el => {
+  el.addEventListener("click", closeDrawers);
+});
+$("saveMemoryBtn").addEventListener("click", () => saveMemory("memory"));
+$("saveUserMemoryBtn").addEventListener("click", () => saveMemory("user"));
+$("addProviderBtn").addEventListener("click", () => openProviderForm(null));
+$("quickAddCodexBtn").addEventListener("click", quickAddCodex);
+document.querySelectorAll("[data-preset]").forEach(el => {
+  el.addEventListener("click", () => applyPreset(el.dataset.preset));
+});
+$("pfProtocol").addEventListener("change", toggleOAuthFields);
+$("pfAuthType").addEventListener("change", toggleOAuthFields);
+$("saveProviderBtn").addEventListener("click", saveProviderForm);
+$("cancelProviderBtn").addEventListener("click", closeProviderForm);
+
+$("sessionList").addEventListener("click", (e) => {
+  const item = e.target.closest("[data-action='select-session']");
+  if (item && item.dataset.id) {
+    selectSession(item.dataset.id);
+  }
+});
+$("subagentList").addEventListener("click", (e) => {
+  const item = e.target.closest("[data-action='open-subagent']");
+  if (item && item.dataset.id) {
+    openSubagent(item.dataset.id);
+  }
+});
+$("modelList").addEventListener("click", (e) => {
+  const el = e.target.closest("[data-action]");
+  if (!el) return;
+  if (el.dataset.action === "detect-models") {
+    e.stopPropagation();
+    if (el.dataset.provider) detectProviderModels(el.dataset.provider, true);
+  } else if (el.dataset.action === "pick-model") {
+    pickModel(el.dataset.provider || "", el.dataset.model || "");
+  }
+});
+$("providerCards").addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-action]");
+  if (!btn || !btn.dataset.id) return;
+  const id = btn.dataset.id;
+  switch (btn.dataset.action) {
+    case "edit": {
+      const prov = ((cfgState && cfgState.providers) || []).find(p => p.id === id);
+      if (prov) openProviderForm(prov);
+      break;
+    }
+    case "detect":
+      detectProviderModels(id, false);
+      break;
+    case "oauth":
+      startProviderOAuth(id);
+      break;
+    case "delete":
+      deleteProvider(id);
+      break;
+  }
+});
+$("transcript").addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-action='copy-code']");
+  if (btn) copyCodeBlock(btn);
+});
+
+$("modelPillBtn").addEventListener("click", (e) => {
   e.stopPropagation();
   const pop = $("modelPopover");
   if (pop.classList.contains("open")) {
@@ -1513,7 +1596,7 @@ $("modelPillBtn").onclick = (e) => {
     pop.classList.add("open");
     $("modelSearchInput").focus();
   }
-};
+});
 $("modelSearchInput").addEventListener("input", e => renderModelList(e.target.value));
 $("modelSearchInput").addEventListener("keydown", e => {
   if (e.key === "Enter") {
