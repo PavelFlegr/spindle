@@ -13,12 +13,13 @@ import (
 )
 
 type subagentWorker struct {
-	id        string
-	name      string
-	agent     *Agent
-	wakeCh    chan struct{}
-	stopCh    chan struct{}
-	doneCh    chan struct{} // closed when current turn finishes; replaced on next turn
+	parentID string
+	id       string
+	name     string
+	agent    *Agent
+	wakeCh   chan struct{}
+	stopCh   chan struct{}
+	doneCh   chan struct{} // closed when current turn finishes; replaced on next turn
 
 	mu         sync.Mutex
 	status     string // "running", "idle", "error", "stopped"
@@ -33,6 +34,10 @@ type subagentWorker struct {
 func (w *subagentWorker) summary() codemode.SubagentSummary {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	return w.summaryLocked()
+}
+
+func (w *subagentWorker) summaryLocked() codemode.SubagentSummary {
 	out := w.lastOutput
 	if len(out) > 400 {
 		out = out[:400] + "..."
@@ -51,27 +56,48 @@ func (w *subagentWorker) summary() codemode.SubagentSummary {
 // SubagentManager owns background subagent sessions that inherit the main agent's current model
 // and can be steered while the user talks to the main agent.
 type SubagentManager struct {
+	*workerRegistry
+	turn *turnSnapshot // nil for callers following the active session
+}
+
+type workerName struct {
+	parentID string
+	name     string
+}
+
+type workerRegistry struct {
 	parent  *Agent
 	mu      sync.RWMutex
 	workers map[string]*subagentWorker
-	byName  map[string]*subagentWorker
+	byName  map[workerName]*subagentWorker
 }
 
 func NewSubagentManager(parent *Agent) *SubagentManager {
-	return &SubagentManager{
+	return &SubagentManager{workerRegistry: &workerRegistry{
 		parent:  parent,
 		workers: make(map[string]*subagentWorker),
-		byName:  make(map[string]*subagentWorker),
+		byName:  make(map[workerName]*subagentWorker),
+	}}
+}
+
+func (m *SubagentManager) parentID() string {
+	if m.turn != nil {
+		return m.turn.sess.Meta().ID
 	}
+	if sess := m.parent.Session(); sess != nil {
+		return sess.Meta().ID
+	}
+	return ""
 }
 
 func (m *SubagentManager) find(idOrName string) (*subagentWorker, error) {
+	parentID := m.parentID()
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	if w, ok := m.workers[idOrName]; ok {
+	if w, ok := m.workers[idOrName]; ok && w.parentID == parentID {
 		return w, nil
 	}
-	if w, ok := m.byName[strings.ToLower(strings.TrimSpace(idOrName))]; ok {
+	if w, ok := m.byName[workerName{parentID, strings.ToLower(strings.TrimSpace(idOrName))}]; ok {
 		return w, nil
 	}
 	return nil, fmt.Errorf("subagent %q not found", idOrName)
@@ -88,12 +114,12 @@ func (m *SubagentManager) Spawn(name, prompt string) (codemode.SubagentSummary, 
 		return codemode.SubagentSummary{}, fmt.Errorf("subagent prompt cannot be empty")
 	}
 
-	m.parent.mu.Lock()
-	cfg := m.parent.cfg
-	prov := m.parent.provider
-	parentSess := m.parent.sess
-	memSnap := m.parent.memorySnapshot
-	m.parent.mu.Unlock()
+	turn := m.turn
+	if turn == nil {
+		snapshot := m.parent.snapshot()
+		turn = &snapshot
+	}
+	cfg, parentSess := turn.cfg, turn.sess
 
 	var subSess *session.Session
 	var err error
@@ -108,18 +134,19 @@ func (m *SubagentManager) Spawn(name, prompt string) (codemode.SubagentSummary, 
 
 	subAgent := &Agent{
 		cfg:            cfg,
-		provider:       prov,
+		provider:       turn.prov,
 		sessions:       m.parent.sessions,
 		sess:           subSess,
 		memory:         m.parent.memory,
-		memorySnapshot: memSnap,
-		mcpMgr:         m.parent.mcpMgr,
+		memorySnapshot: turn.memorySnapshot,
+		mcpMgr:         turn.mcpMgr,
 		isSubagent:     true,
 		subagentName:   name,
 	}
 
 	w := &subagentWorker{
 		id:        subSess.Meta().ID,
+		parentID:  subSess.Meta().ParentID,
 		name:      name,
 		agent:     subAgent,
 		wakeCh:    make(chan struct{}, 1),
@@ -131,11 +158,11 @@ func (m *SubagentManager) Spawn(name, prompt string) (codemode.SubagentSummary, 
 
 	m.mu.Lock()
 	m.workers[w.id] = w
-	m.byName[strings.ToLower(name)] = w
+	m.byName[workerName{w.parentID, strings.ToLower(name)}] = w
 	m.mu.Unlock()
 
 	summary := w.summary()
-	m.parent.emitAsync(Event{Type: EventSubagentUpdate, Subagent: &summary})
+	m.parent.emitAsync(Event{SessionID: w.parentID, Type: EventSubagentUpdate, Subagent: &summary})
 
 	go m.runWorker(w, prompt)
 	return summary, nil
@@ -161,7 +188,7 @@ func (m *SubagentManager) runWorker(w *subagentWorker, initialPrompt string) {
 		w.mu.Unlock()
 
 		sumStart := w.summary()
-		m.parent.emitAsync(Event{Type: EventSubagentUpdate, Subagent: &sumStart})
+		m.parent.emitAsync(Event{SessionID: w.parentID, Type: EventSubagentUpdate, Subagent: &sumStart})
 
 		reply, err := w.agent.Send(ctx, pending, nil)
 		cancel()
@@ -181,29 +208,34 @@ func (m *SubagentManager) runWorker(w *subagentWorker, initialPrompt string) {
 			w.status = "idle"
 			w.lastOutput = reply
 		}
+		// Publish the result before Wait returns and a new steer can change status.
+		sumDone := w.summaryLocked()
+		if sumDone.Status == "error" {
+			m.parent.queueNotice(w.parentID, fmt.Sprintf("- Subagent %q errored: %s", w.name, sumDone.LastError))
+		} else if sumDone.Status == "idle" {
+			m.parent.queueNotice(w.parentID, fmt.Sprintf("- Subagent %q finished turn %d: %s", w.name, sumDone.Turns, sumDone.LastOutput))
+		}
+
 		close(doneCh)
 		w.doneCh = make(chan struct{})
 		w.mu.Unlock()
 
-		sumDone := w.summary()
-		m.parent.emitAsync(Event{Type: EventSubagentUpdate, Subagent: &sumDone})
+		m.parent.emitAsync(Event{SessionID: w.parentID, Type: EventSubagentUpdate, Subagent: &sumDone})
 
-		if sumDone.Status == "error" {
-			m.parent.queueNotice(fmt.Sprintf("- Subagent %q errored: %s", w.name, sumDone.LastError))
-		} else if sumDone.Status == "idle" {
-			m.parent.queueNotice(fmt.Sprintf("- Subagent %q finished turn %d: %s", w.name, sumDone.Turns, sumDone.LastOutput))
-		}
-
-		// Wait for either a steering message (waking it for another turn) or stop.
-		select {
-		case <-w.stopCh:
-			return
-		case <-w.wakeCh:
-			steered := w.agent.drainSteering()
-			if len(steered) == 0 {
-				continue
+		// A mid-turn steer may already have been consumed by Send.
+		pending = ""
+		for pending == "" {
+			select {
+			case <-w.stopCh:
+				return
+			case <-w.wakeCh:
+				w.mu.Lock()
+				pending = strings.Join(w.agent.drainSteering(), "\n\n")
+				if pending == "" && w.status == "running" && !w.stopped {
+					w.status = "idle"
+				}
+				w.mu.Unlock()
 			}
-			pending = strings.Join(steered, "\n\n")
 		}
 	}
 }
@@ -239,11 +271,14 @@ func (m *SubagentManager) Steer(idOrName, message string) (codemode.SubagentSumm
 }
 
 func (m *SubagentManager) List() []codemode.SubagentSummary {
+	parentID := m.parentID()
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	out := make([]codemode.SubagentSummary, 0, len(m.workers))
 	for _, w := range m.workers {
-		out = append(out, w.summary())
+		if w.parentID == parentID {
+			out = append(out, w.summary())
+		}
 	}
 	sort.Slice(out, func(i, j int) bool {
 		return out[i].UpdatedAt > out[j].UpdatedAt
@@ -297,6 +332,11 @@ func (m *SubagentManager) Stop(idOrName string) error {
 	if err != nil {
 		return err
 	}
+	m.stopWorker(w)
+	return nil
+}
+
+func (m *SubagentManager) stopWorker(w *subagentWorker) {
 	w.mu.Lock()
 	if !w.stopped {
 		w.stopped = true
@@ -310,19 +350,18 @@ func (m *SubagentManager) Stop(idOrName string) error {
 	w.mu.Unlock()
 
 	sum := w.summary()
-	m.parent.emitAsync(Event{Type: EventSubagentUpdate, Subagent: &sum})
-	return nil
+	m.parent.emitAsync(Event{SessionID: w.parentID, Type: EventSubagentUpdate, Subagent: &sum})
 }
 
 // StopAll cancels all running subagents on shutdown.
 func (m *SubagentManager) StopAll() {
 	m.mu.RLock()
-	ids := make([]string, 0, len(m.workers))
-	for id := range m.workers {
-		ids = append(ids, id)
+	workers := make([]*subagentWorker, 0, len(m.workers))
+	for _, w := range m.workers {
+		workers = append(workers, w)
 	}
 	m.mu.RUnlock()
-	for _, id := range ids {
-		_ = m.Stop(id)
+	for _, w := range workers {
+		m.stopWorker(w)
 	}
 }

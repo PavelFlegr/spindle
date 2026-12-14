@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"unicode/utf8"
 )
 
 const (
@@ -109,7 +110,7 @@ func formatEntries(entries []string) string {
 
 func buildSnapshot(target string, entries []string, limit int) Snapshot {
 	raw := formatEntries(entries)
-	chars := len(raw)
+	chars := utf8.RuneCountInString(raw)
 	pct := 0
 	if limit > 0 {
 		pct = (chars * 100) / limit
@@ -160,8 +161,8 @@ func (s *Store) Add(target, content string) (Snapshot, error) {
 		}
 		entries = append(entries, content)
 		raw := formatEntries(entries)
-		if len(raw) > limit {
-			return fmt.Errorf("memory %s budget exceeded (%d/%d chars); use replace or remove to consolidate", target, len(raw), limit)
+		if chars := utf8.RuneCountInString(raw); chars > limit {
+			return fmt.Errorf("memory %s budget exceeded (%d/%d chars); use replace or remove to consolidate", target, chars, limit)
 		}
 		if err := writeAtomic(path, raw); err != nil {
 			return err
@@ -195,8 +196,8 @@ func (s *Store) Replace(target, oldText, newText string) (Snapshot, error) {
 		}
 		entries[idx] = newText
 		raw := formatEntries(entries)
-		if len(raw) > limit {
-			return fmt.Errorf("memory %s budget exceeded (%d/%d chars); shorten replacement", target, len(raw), limit)
+		if chars := utf8.RuneCountInString(raw); chars > limit {
+			return fmt.Errorf("memory %s budget exceeded (%d/%d chars); shorten replacement", target, chars, limit)
 		}
 		if err := writeAtomic(path, raw); err != nil {
 			return err
@@ -248,8 +249,8 @@ func (s *Store) SetRaw(target, rawText string) (Snapshot, error) {
 	err = s.withLock(path, func() error {
 		entries := parseEntries(rawText)
 		raw := formatEntries(entries)
-		if len(raw) > limit {
-			return fmt.Errorf("memory %s budget exceeded (%d/%d chars)", target, len(raw), limit)
+		if chars := utf8.RuneCountInString(raw); chars > limit {
+			return fmt.Errorf("memory %s budget exceeded (%d/%d chars)", target, chars, limit)
 		}
 		if err := writeAtomic(path, raw); err != nil {
 			return err

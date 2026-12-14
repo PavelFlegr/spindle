@@ -433,11 +433,11 @@ func (s *Session) CompactToTarget(targetTokens, minKeep int) (int, int, error) {
 	// that brings active tokens under targetTokens while keeping at least minKeep messages.
 	accChars := 0
 	maxChars := targetTokens * 4
-	cut := total - minKeep
+	cut := s.meta.CompactedBefore
 	for i := total - 1; i >= s.meta.CompactedBefore; i-- {
 		accChars += messageChars(s.entries[i].Message)
 		kept := total - i
-		if kept >= minKeep && maxChars > 0 && accChars >= maxChars {
+		if kept >= minKeep && maxChars > 0 && accChars > maxChars {
 			cut = i + 1
 			break
 		}
@@ -449,7 +449,7 @@ func (s *Session) CompactToTarget(targetTokens, minKeep int) (int, int, error) {
 		return s.meta.CompactedBefore, 0, nil
 	}
 
-	aligned := s.alignUserBoundaryLocked(cut)
+	aligned := s.alignUserBoundaryLocked(cut, minKeep)
 	if aligned <= s.meta.CompactedBefore {
 		return s.meta.CompactedBefore, 0, nil
 	}
@@ -471,9 +471,8 @@ func (s *Session) CompactToTarget(targetTokens, minKeep int) (int, int, error) {
 	return aligned, newlyArchived, nil
 }
 
-func (s *Session) alignUserBoundaryLocked(candidate int) int {
-	total := len(s.entries)
-	for i := candidate; i < total; i++ {
+func (s *Session) alignUserBoundaryLocked(candidate, minKeep int) int {
+	for i := candidate; i <= len(s.entries)-minKeep; i++ {
 		if s.entries[i].Message.Role == llm.RoleUser {
 			return i
 		}
@@ -514,7 +513,7 @@ func (s *Session) Compact(keepRecent int) (int, int, error) {
 		return s.meta.CompactedBefore, 0, nil
 	}
 
-	aligned := s.alignUserBoundaryLocked(candidate)
+	aligned := s.alignUserBoundaryLocked(candidate, keepRecent)
 	if aligned <= s.meta.CompactedBefore {
 		return s.meta.CompactedBefore, 0, nil
 	}

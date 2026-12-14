@@ -52,6 +52,21 @@ func run(args []string) error {
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}
+	sessStore, err := session.NewStore(cfg.SessionsDir())
+	if err != nil {
+		return err
+	}
+
+	var sess *session.Session
+	if *resumeFlag != "" {
+		sess, err = sessStore.Load(*resumeFlag)
+		if err != nil {
+			return fmt.Errorf("resume session %q: %w", *resumeFlag, err)
+		}
+		if *providerFlag == "" && *modelFlag == "" {
+			cfg = agent.SessionConfig(cfg, sess.Meta())
+		}
+	}
 	if *providerFlag != "" {
 		cfg.Provider = strings.ToLower(strings.TrimSpace(*providerFlag))
 	}
@@ -74,18 +89,7 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
-	sessStore, err := session.NewStore(cfg.SessionsDir())
-	if err != nil {
-		return err
-	}
-
-	var sess *session.Session
-	if *resumeFlag != "" {
-		sess, err = sessStore.Load(*resumeFlag)
-		if err != nil {
-			return fmt.Errorf("resume session %q: %w", *resumeFlag, err)
-		}
-	} else {
+	if sess == nil {
 		sess, err = sessStore.Create(cfg.Provider, cfg.Model, "", "", "")
 		if err != nil {
 			return fmt.Errorf("create session: %w", err)

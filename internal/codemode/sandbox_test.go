@@ -67,3 +67,16 @@ func TestSandboxToolsMemoryHistoryAndTimeout(t *testing.T) {
 		t.Fatalf("expected timeout error on infinite loop")
 	}
 }
+
+func TestBashOutputAndTimeout(t *testing.T) {
+	dir := t.TempDir()
+	res, err := bashTool(t.Context(), dir, "printf '%100000s' x; printf '%100000s' y >&2", "", 5000)
+	if err != nil || res.ExitCode != 0 || len(res.Stdout) > 16384 || len(res.Stderr) > 8192 || !strings.Contains(res.Stdout, "truncated") || !strings.Contains(res.Stderr, "truncated") {
+		t.Fatalf("stdout=%d stderr=%d exit=%d err=%v", len(res.Stdout), len(res.Stderr), res.ExitCode, err)
+	}
+	start := time.Now()
+	res, err = bashTool(t.Context(), dir, "sleep 5 & wait", "", 200)
+	if err != nil || res.ExitCode != 124 || time.Since(start) >= 2*time.Second {
+		t.Fatalf("expected prompt group timeout, got %+v after %v, err=%v", res, time.Since(start), err)
+	}
+}

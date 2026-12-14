@@ -72,3 +72,32 @@ func TestCompactionTruncatesAndPreservesFullSearch(t *testing.T) {
 		t.Fatalf("reload mismatch: meta=%+v entries=%d", reloaded.Meta(), len(reloaded.Entries()))
 	}
 }
+
+func TestCompactToTargetRespectsBudgetAndMinimum(t *testing.T) {
+	store, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := store.Create("openai", "test", "", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 6; i++ {
+		role := llm.RoleUser
+		if i%2 != 0 {
+			role = llm.RoleAssistant
+		}
+		if _, err := s.Append(llm.Message{Role: role, Content: "abcd"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, target := range []int{100, 6} {
+		if cut, n, err := s.CompactToTarget(target, 3); err != nil || cut != 0 || n != 0 {
+			t.Fatalf("target %d should fit, got cut=%d archived=%d err=%v", target, cut, n, err)
+		}
+	}
+	// Index 3 is an assistant reply. Aligning forward to 4 would leave only two messages.
+	if cut, n, err := s.CompactToTarget(1, 3); err != nil || cut != 2 || n != 2 {
+		t.Fatalf("expected two complete turns retained, got cut=%d archived=%d err=%v", cut, n, err)
+	}
+}

@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -307,6 +308,27 @@ func grepTool(workDir, pattern, root, fileGlob string, maxResults int) ([]GrepMa
 	return hits, nil
 }
 
+// Keep draining the pipe after the limit so a verbose child can finish.
+type cappedOutput struct {
+	buf     strings.Builder
+	limit   int
+	dropped int
+}
+
+func (out *cappedOutput) Write(p []byte) (int, error) {
+	keep := min(len(p), out.limit-out.buf.Len())
+	out.buf.Write(p[:keep])
+	out.dropped += len(p) - keep
+	return len(p), nil
+}
+
+func (out *cappedOutput) String() string {
+	if out.dropped > 0 {
+		return out.buf.String() + fmt.Sprintf("\n... [truncated %d bytes]", out.dropped)
+	}
+	return out.buf.String()
+}
+
 func bashTool(ctx context.Context, workDir, command, cwd string, timeoutMs int) (BashResult, error) {
 	if strings.TrimSpace(command) == "" {
 		return BashResult{}, fmt.Errorf("bash command cannot be empty")
@@ -321,31 +343,35 @@ func bashTool(ctx context.Context, workDir, command, cwd string, timeoutMs int) 
 	cmd := exec.CommandContext(runCtx, "bash", "-lc", command)
 	cmd.Dir = dir
 
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		if errors.Is(err, syscall.ESRCH) {
+			return os.ErrProcessDone
+		}
+		return err
+	}
+	cmd.WaitDelay = 2 * time.Second
+	stdout := &cappedOutput{limit: 12000}
+	stderr := &cappedOutput{limit: 4000}
+	cmd.Stdout, cmd.Stderr = stdout, stderr
 
 	err := cmd.Run()
-	exitCode := 0
-	if err != nil {
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
-			exitCode = exitErr.ExitCode()
-		} else if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
-			return BashResult{
-				Stdout:   truncateStr(stdout.String(), 12000),
-				Stderr:   truncateStr(stderr.String()+"\n[command timed out]", 4000),
-				ExitCode: 124,
-			}, nil
-		} else {
-			return BashResult{}, err
-		}
+	result := BashResult{Stdout: stdout.String(), Stderr: stderr.String()}
+	var exitErr *exec.ExitError
+	switch {
+	case err == nil:
+	case errors.Is(runCtx.Err(), context.DeadlineExceeded):
+		result.ExitCode = 124
+		result.Stderr += "\n[command timed out]"
+	case runCtx.Err() != nil:
+		return result, runCtx.Err()
+	case errors.As(err, &exitErr):
+		result.ExitCode = exitErr.ExitCode()
+	default:
+		return result, err
 	}
-	return BashResult{
-		Stdout:   truncateStr(stdout.String(), 12000),
-		Stderr:   truncateStr(stderr.String(), 4000),
-		ExitCode: exitCode,
-	}, nil
+	return result, nil
 }
 
 func truncateStr(s string, maxBytes int) string {

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 
 	"github.com/PavelFlegr/spindle/internal/codemode"
 	"github.com/PavelFlegr/spindle/internal/config"
@@ -159,10 +160,10 @@ func TestAutoCompactionBasedOnContextUsage(t *testing.T) {
 	}
 	sess, _ := sessStore.Create(cfg.Provider, cfg.Model, "", "", "")
 
-	// Seed several earlier turns.
+	// Keep the transcript itself above the 5,000-token target after the trigger fires.
 	for i := 0; i < 6; i++ {
-		_, _ = sess.Append(llm.Message{Role: llm.RoleUser, Content: strings.Repeat("earlier context ", 80)})
-		_, _ = sess.Append(llm.Message{Role: llm.RoleAssistant, Content: strings.Repeat("earlier reply ", 80)})
+		_, _ = sess.Append(llm.Message{Role: llm.RoleUser, Content: strings.Repeat("earlier context ", 160)})
+		_, _ = sess.Append(llm.Message{Role: llm.RoleAssistant, Content: strings.Repeat("earlier reply ", 160)})
 	}
 	// Simulate provider reporting 8500 prompt tokens (>= 80% of 10000 max context).
 	sess.RecordPromptTokens(8500)
@@ -197,5 +198,130 @@ func TestAutoCompactionBasedOnContextUsage(t *testing.T) {
 	}
 	if !sawCompactionNotice {
 		t.Fatalf("expected [COMPACTION NOTICE] in messages after automatic compaction")
+	}
+}
+
+func newScriptAgent(t *testing.T, prov *scriptProvider) *Agent {
+	t.Helper()
+	mem, err := memory.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := session.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Config{Provider: "mock", Model: "first", WorkDir: t.TempDir(), MaxStepsPerTurn: 5}
+	sess, err := store.Create(cfg.Provider, cfg.Model, "", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return New(cfg, prov, store, sess, mem)
+}
+
+func TestMidTurnSteeringDoesNotReplayPrompt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		prov := &scriptProvider{}
+		ag := newScriptAgent(t, prov)
+		defer ag.Close()
+		var prompts []string
+		prov.handler = func(req llm.Request) llm.Response {
+			prompts = append(prompts, req.Messages[len(req.Messages)-1].Content)
+			if len(prompts) == 1 {
+				if _, err := ag.Subagents().Steer("worker", "use JSON"); err != nil {
+					t.Error(err)
+				}
+			}
+			return llm.Response{Message: llm.Message{Role: llm.RoleAssistant, Content: "ok"}}
+		}
+		if _, err := ag.Subagents().Spawn("worker", "inspect files"); err != nil {
+			t.Fatal(err)
+		}
+		// Wait until the worker has handled even the stale wake notification.
+		synctest.Wait()
+		if len(prompts) != 2 || !strings.HasSuffix(prompts[0], "inspect files") || prompts[1] != "[Steering] use JSON" {
+			t.Fatalf("unexpected requests: %q", prompts)
+		}
+		if w := ag.Subagents().List()[0]; w.Turns != 1 || w.Status != "idle" {
+			t.Fatalf("unexpected worker: %+v", w)
+		}
+		if _, err := ag.Subagents().Steer("worker", "next task"); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if len(prompts) != 3 || prompts[2] != "next task" {
+			t.Fatalf("unexpected follow-up: %q", prompts)
+		}
+	})
+}
+
+func TestSwitchDuringTurnKeepsWorkersAndEventsInOriginalSession(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		prov := &scriptProvider{}
+		ag := newScriptAgent(t, prov)
+		defer ag.Close()
+		original := ag.Session()
+		other, err := ag.sessions.Create("mock", "second", "", "", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkEvent := func(ev Event) {
+			if ev.SessionID != original.Meta().ID {
+				t.Errorf("misdirected event: %+v", ev)
+			}
+		}
+		ag.SetAsyncHandler(checkEvent)
+		prov.handler = func(req llm.Request) llm.Response {
+			if req.Model != "first" {
+				t.Errorf("wrong model: %s", req.Model)
+			}
+			if req.Messages[len(req.Messages)-1].Content == "start" {
+				return llm.Response{Message: llm.Message{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{{
+					ID: "spawn", Name: codemode.ToolName, Arguments: json.RawMessage(`{"code":"return subagents.spawn('worker', 'inspect')" }`),
+				}}}}
+			}
+			return llm.Response{Message: llm.Message{Role: llm.RoleAssistant, Content: "done"}}
+		}
+		_, err = ag.Send(t.Context(), "start", func(ev Event) {
+			checkEvent(ev)
+			if ev.Type == EventToolStart {
+				if err := ag.SwitchSession(other); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if ag.Config().Model != "second" || len(other.Entries()) != 0 || len(ag.Subagents().List()) != 0 || len(ag.drainNotices(other.Meta().ID)) != 0 {
+			t.Fatal("switched session inherited original turn state or lost its saved model")
+		}
+		if _, err := ag.Subagents().Read("worker", 1); err == nil {
+			t.Fatal("worker visible by name from other session")
+		}
+		if err := ag.SwitchSession(original); err != nil {
+			t.Fatal(err)
+		}
+		workers := ag.Subagents().List()
+		if len(workers) != 1 || workers[0].LastOutput != "done" || len(ag.drainNotices(original.Meta().ID)) != 1 {
+			t.Fatalf("expected worker and notice in original session, got %+v", workers)
+		}
+	})
+}
+
+func TestSwitchRestoresSavedProviderAndModel(t *testing.T) {
+	ag := newScriptAgent(t, &scriptProvider{})
+	defer ag.Close()
+	saved, err := ag.sessions.Create("anthropic", "claude-test", "", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ag.SwitchSession(saved); err != nil {
+		t.Fatal(err)
+	}
+	turn := ag.snapshot()
+	if turn.cfg.Provider != "anthropic" || turn.prov.Name() != "anthropic" || turn.cfg.Model != "claude-test" {
+		t.Fatalf("restored %s/%s with %s client", turn.cfg.Provider, turn.cfg.Model, turn.prov.Name())
 	}
 }

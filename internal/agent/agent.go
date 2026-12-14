@@ -64,7 +64,7 @@ type Agent struct {
 
 	// Subagent completion notices queued for the main agent's next turn.
 	noticeMu sync.Mutex
-	notices  []string
+	notices  map[string][]string
 
 	// Optional broadcast listener for asynchronous subagent events.
 	eventMu sync.RWMutex
@@ -75,6 +75,7 @@ type Agent struct {
 func New(cfg config.Config, provider llm.Provider, sessions *session.Store, sess *session.Session, mem *memory.Store) *Agent {
 	a := &Agent{
 		cfg:            cfg,
+		notices:        make(map[string][]string),
 		provider:       provider,
 		sessions:       sessions,
 		sess:           sess,
@@ -91,8 +92,11 @@ func (a *Agent) Close() {
 	if a.subagents != nil {
 		a.subagents.StopAll()
 	}
-	if a.mcpMgr != nil {
-		a.mcpMgr.Close()
+	a.mu.Lock()
+	mgr := a.mcpMgr
+	a.mu.Unlock()
+	if mgr != nil {
+		mgr.Close()
 	}
 }
 
@@ -132,12 +136,36 @@ func (a *Agent) Subagents() *SubagentManager {
 	return a.subagents
 }
 
+// SessionConfig restores saved model selection without carrying credentials
+// or an endpoint override across providers.
+func SessionConfig(cfg config.Config, meta session.Meta) config.Config {
+	if meta.Provider != "" && meta.Provider != cfg.Provider {
+		cfg.Provider = meta.Provider
+		cfg.APIKey = ""
+		cfg.BaseURL = ""
+	}
+	if meta.Model != "" {
+		cfg.Model = meta.Model
+	}
+	return cfg
+}
+
 // SwitchSession swaps the active session (e.g. /new or /resume).
-func (a *Agent) SwitchSession(sess *session.Session) {
+func (a *Agent) SwitchSession(sess *session.Session) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	next := SessionConfig(a.cfg, sess.Meta())
+	if next.Provider != a.cfg.Provider {
+		prov, err := llm.NewProvider(next)
+		if err != nil {
+			return err
+		}
+		a.provider = prov
+	}
+	a.cfg = next
 	a.sess = sess
 	a.memorySnapshot = a.memory.RenderSystemPrompt()
+	return nil
 }
 
 // SetModel updates the active provider/model for the main agent and future subagents.
@@ -200,20 +228,17 @@ func (a *Agent) drainSteering() []string {
 	return out
 }
 
-func (a *Agent) queueNotice(note string) {
+func (a *Agent) queueNotice(sessionID, note string) {
 	a.noticeMu.Lock()
-	a.notices = append(a.notices, note)
+	a.notices[sessionID] = append(a.notices[sessionID], note)
 	a.noticeMu.Unlock()
 }
 
-func (a *Agent) drainNotices() []string {
+func (a *Agent) drainNotices(sessionID string) []string {
 	a.noticeMu.Lock()
 	defer a.noticeMu.Unlock()
-	if len(a.notices) == 0 {
-		return nil
-	}
-	out := a.notices
-	a.notices = nil
+	out := a.notices[sessionID]
+	delete(a.notices, sessionID)
 	return out
 }
 
@@ -229,6 +254,7 @@ func (a *Agent) ContextUsage() (int, int) {
 	}
 	return sess.CurrentContextTokens(sysOverhead), maxCtx
 }
+
 // Compact manually triggers truncation-based compaction on the active session.
 func (a *Agent) Compact() (int, int, error) {
 	a.mu.Lock()
@@ -258,10 +284,35 @@ func (a *Agent) buildSystemPrompt() string {
 	return b.String()
 }
 
+// A turn and any workers it spawns stay bound to the session that started it.
+type turnSnapshot struct {
+	sess           *session.Session
+	cfg            config.Config
+	prov           llm.Provider
+	mcpMgr         *mcp.Manager
+	systemPrompt   string
+	memorySnapshot string
+}
+
+func (a *Agent) snapshot() turnSnapshot {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return turnSnapshot{
+		sess:           a.sess,
+		cfg:            a.cfg,
+		prov:           a.provider,
+		mcpMgr:         a.mcpMgr,
+		systemPrompt:   a.buildSystemPrompt(),
+		memorySnapshot: a.memorySnapshot,
+	}
+}
+
 // Send runs a full assistant turn (streaming text + executing codemode tool calls until done).
 func (a *Agent) Send(ctx context.Context, userText string, onEvent func(Event)) (string, error) {
+	turn := a.snapshot()
+	sessionID := turn.sess.Meta().ID
 	emit := func(ev Event) {
-		ev.SessionID = a.sess.Meta().ID
+		ev.SessionID = sessionID
 		if onEvent != nil {
 			onEvent(ev)
 		}
@@ -269,43 +320,38 @@ func (a *Agent) Send(ctx context.Context, userText string, onEvent func(Event)) 
 
 	// Prepend any background subagent updates for the main agent.
 	if !a.isSubagent {
-		if notes := a.drainNotices(); len(notes) > 0 {
+		if notes := a.drainNotices(sessionID); len(notes) > 0 {
 			userText = "[Background subagent updates]\n" + strings.Join(notes, "\n") + "\n\n" + userText
 		}
 	}
 
-	if _, err := a.sess.Append(llm.Message{
+	if _, err := turn.sess.Append(llm.Message{
 		Role:    llm.RoleUser,
 		Content: userText,
 	}); err != nil {
 		return "", err
 	}
 
-	return a.runLoop(ctx, emit)
+	return a.runLoop(ctx, turn, emit)
 }
 
-func (a *Agent) runLoop(ctx context.Context, emit func(Event)) (string, error) {
-	a.mu.Lock()
-	cfg := a.cfg
-	prov := a.provider
-	sess := a.sess
-	a.mu.Unlock()
-
+func (a *Agent) runLoop(ctx context.Context, turn turnSnapshot, emit func(Event)) (string, error) {
+	sess, cfg, prov := turn.sess, turn.cfg, turn.prov
 	var subAPI codemode.SubagentAPI
 	if !a.isSubagent && a.subagents != nil {
-		subAPI = a.subagents
+		subAPI = &SubagentManager{workerRegistry: a.subagents.workerRegistry, turn: &turn}
 	}
 	env := &codemode.Env{
 		WorkDir:   cfg.WorkDir,
 		Memory:    a.memory,
 		Session:   sess,
 		Subagents: subAPI,
-		MCP:       a.mcpMgr,
+		MCP:       turn.mcpMgr,
 	}
 	// Keep the tool schema byte-identical between main agent and forked subagents
 	// so forked subagents share the parent's prompt cache prefix.
 	tools := []llm.ToolSpec{codemode.ToolSpec(true)}
-	systemPrompt := a.buildSystemPrompt()
+	systemPrompt := turn.systemPrompt
 	baseOverheadTokens := (len(systemPrompt) + len(tools[0].Description)) / 4
 
 	var lastAssistantText string

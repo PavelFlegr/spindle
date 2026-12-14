@@ -46,3 +46,24 @@ func TestStoreLifecycleAndBudget(t *testing.T) {
 		t.Fatalf("expected empty entries after remove, got %+v", snap.Entries)
 	}
 }
+
+func TestUnicodeBudget(t *testing.T) {
+	st, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.memoryLimit = 5 // "- " and a newline leave room for two runes.
+	snap, err := st.Add(TargetMemory, "猫🐈")
+	if err != nil || snap.Chars != 5 || snap.Percent != 100 {
+		t.Fatalf("add: %+v, %v", snap, err)
+	}
+	if _, err := st.Replace(TargetMemory, "猫", "žů"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.SetRaw(TargetMemory, "日本"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.SetRaw(TargetMemory, "日本語"); err == nil || !strings.Contains(err.Error(), "6/5") {
+		t.Fatalf("expected 6/5 budget error, got %v", err)
+	}
+}
